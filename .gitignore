@@ -1,0 +1,6 @@
+# Maven / extension build output
+target/
+
+# Editor / OS
+.DS_Store
+*.swp

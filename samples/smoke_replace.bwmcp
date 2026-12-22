@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "type": "notes",
+  "name": "Smoke Replace",
+  "timeSignature": "4/4",
+  "durationBeats": 4.0,
+  "loopStartBeats": 0.0,
+  "loopDurationBeats": 4.0,
+  "loopEnabled": true,
+  "notes": [
+    {"key": 36, "startBeats": 0.0, "durationBeats": 0.25, "velocity": 0.9, "releaseVelocity": 0.0, "channel": 0},
+    {"key": 38, "startBeats": 2.0, "durationBeats": 0.25, "velocity": 0.8, "releaseVelocity": 0.0, "channel": 0}
+  ]
+}

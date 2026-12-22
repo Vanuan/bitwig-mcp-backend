@@ -1,0 +1,2854 @@
+package dev.drumsmcp;
+
+import com.bitwig.extension.controller.ControllerExtension;
+import com.bitwig.extension.controller.api.Application;
+import com.bitwig.extension.controller.api.Channel;
+import com.bitwig.extension.controller.api.Clip;
+import com.bitwig.extension.controller.api.ClipLauncherSlot;
+import com.bitwig.extension.controller.api.ClipLauncherSlotBank;
+import com.bitwig.extension.controller.api.ControllerHost;
+import com.bitwig.extension.controller.api.CursorDevice;
+import com.bitwig.extension.controller.api.CursorDeviceFollowMode;
+import com.bitwig.extension.controller.api.CursorRemoteControlsPage;
+import com.bitwig.extension.controller.api.CursorTrack;
+import com.bitwig.extension.controller.api.Device;
+import com.bitwig.extension.controller.api.DeviceBank;
+import com.bitwig.extension.controller.api.DrumPadBank;
+import com.bitwig.extension.controller.api.NoteOccurrence;
+import com.bitwig.extension.controller.api.NoteStep;
+import com.bitwig.extension.controller.api.PinnableCursorClip;
+import com.bitwig.extension.controller.api.Project;
+import com.bitwig.extension.controller.api.RemoteControl;
+import com.bitwig.extension.controller.api.Scene;
+import com.bitwig.extension.controller.api.SceneBank;
+import com.bitwig.extension.controller.api.Track;
+import com.bitwig.extension.controller.api.TrackBank;
+import com.bitwig.extension.controller.api.Transport;
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
+
+import java.io.File;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.function.Consumer;
+
+/**
+ * DrumsMCP Bridge v1.
+ * Thin, stateless Bitwig extension exposing a localhost JSON HTTP API on 127.0.0.1:8182.
+ * All Controller API access happens on Bitwig's control-surface thread; every shared cursor-chain
+ * operation is serialized through a single-flight FIFO queue.
+ */
+public final class DrumsMCPExtension extends ControllerExtension {
+    private static final int PORT = 8182;
+    private static final String BRIDGE_VERSION = "1.9.0";
+    private static final int TRACK_BANK_SIZE = 64;
+    private static final int SCENE_BANK_SIZE = 16;
+    private static final int DEVICE_BANK_SIZE = 8;
+    private static final int DEVICE_REMOTE_PAGE_SIZE = 8;
+    private static final int CLIP_GRID_WIDTH = 16384;
+    private static final int CLIP_GRID_HEIGHT = 128;
+    private static final double DEFAULT_STEP_SIZE = 0.25;
+    private static final long FOCUS_PHASE_MS = 2500L;
+    private static final int MAX_SCAN_STEPS = 1024;
+
+    private final ControllerHost host;
+    private TrackBank trackBank;
+    private DeviceBank[] trackDeviceBanks;
+    private SceneBank sceneBank;
+    private Transport transport;
+    private Application application;
+    private Project project;
+
+    private CursorTrack cursorTrack;
+    private PinnableCursorClip cursorClip;
+    private Clip arrangerClip;
+
+    private CursorTrack kitTrack;
+    private DeviceBank kitDeviceBank;
+    private CursorDevice kitDevice;
+    private DrumPadBank kitPadBank;
+    private CursorRemoteControlsPage kitRemoteControls;
+
+    private CursorTrack selectedTrack;
+    private CursorTrack devTrack;
+    private CursorDevice devDevice;
+    private CursorRemoteControlsPage devRemoteControls;
+
+    private HttpServer server;
+    private ExecutorService httpExecutor;
+
+    private final Object queueLock = new Object();
+    private final ArrayDeque<Pending> pendingQueue = new ArrayDeque<>();
+    private Pending current;
+
+    DrumsMCPExtension(DrumsMCPExtensionDefinition definition, ControllerHost host) {
+        super(definition, host);
+        this.host = host;
+    }
+
+    // ------------------------------------------------------------------
+    // Lifecycle
+    // ------------------------------------------------------------------
+
+    @Override
+    public void init() {
+        transport = host.createTransport();
+        application = host.createApplication();
+        project = host.getProject();
+        application.projectName().markInterested();
+        project.isModified().markInterested();
+
+        trackBank = host.createTrackBank(TRACK_BANK_SIZE, 0, SCENE_BANK_SIZE);
+        sceneBank = host.createSceneBank(SCENE_BANK_SIZE);
+
+        cursorTrack = host.createCursorTrack("DRUMSMCP_TRACK", "DrumsMCP track", 0, 0, false);
+        cursorClip = cursorTrack.createLauncherCursorClip(CLIP_GRID_WIDTH, CLIP_GRID_HEIGHT);
+
+        cursorTrack.name().markInterested();
+        cursorTrack.position().markInterested();
+        cursorClip.exists().markInterested();
+        cursorClip.getLoopStart().markInterested();
+        cursorClip.getLoopLength().markInterested();
+        cursorClip.getPlayStart().markInterested();
+        cursorClip.getPlayStop().markInterested();
+        cursorClip.isLoopEnabled().markInterested();
+        cursorClip.getShuffle().markInterested();
+        cursorClip.getAccent().markInterested();
+        cursorClip.canScrollStepsBackwards().markInterested();
+        cursorClip.canScrollStepsForwards().markInterested();
+        arrangerClip = host.createArrangerCursorClip(CLIP_GRID_WIDTH, CLIP_GRID_HEIGHT);
+        arrangerClip.exists().markInterested();
+        arrangerClip.getLoopStart().markInterested();
+        arrangerClip.getLoopLength().markInterested();
+        arrangerClip.getPlayStart().markInterested();
+        arrangerClip.getPlayStop().markInterested();
+        arrangerClip.isLoopEnabled().markInterested();
+        arrangerClip.getTrack().name().markInterested();
+        arrangerClip.getTrack().position().markInterested();
+        application.canUndo().markInterested();
+
+        transport.isPlaying().markInterested();
+        transport.isArrangerRecordEnabled().markInterested();
+        transport.playPosition().markInterested();
+        transport.tempo().markInterested();
+        transport.tempo().value().markInterested();
+        transport.tempo().displayedValue().markInterested();
+        transport.timeSignature().markInterested();
+
+        trackDeviceBanks = new DeviceBank[TRACK_BANK_SIZE];
+        for (int t = 0; t < TRACK_BANK_SIZE; t++) {
+            Track track = (Track) trackBank.getItemAt(t);
+            track.name().markInterested();
+            track.position().markInterested();
+            track.exists().markInterested();
+            track.trackType().markInterested();
+            track.mute().markInterested();
+            track.solo().markInterested();
+            track.arm().markInterested();
+            track.volume().value().markInterested();
+            ClipLauncherSlotBank slots = track.clipLauncherSlotBank();
+            for (int s = 0; s < slots.getSizeOfBank(); s++) {
+                ClipLauncherSlot slot = (ClipLauncherSlot) slots.getItemAt(s);
+                slot.hasContent().markInterested();
+                slot.name().markInterested();
+                slot.isPlaying().markInterested();
+                slot.isPlaybackQueued().markInterested();
+            }
+            DeviceBank db = track.createDeviceBank(DEVICE_BANK_SIZE);
+            trackDeviceBanks[t] = db;
+            for (int d = 0; d < db.getSizeOfBank(); d++) {
+                Device dev = (Device) db.getItemAt(d);
+                dev.exists().markInterested();
+                dev.hasDrumPads().markInterested();
+                dev.name().markInterested();
+                dev.presetName().markInterested();
+                dev.position().markInterested();
+                dev.isEnabled().markInterested();
+                dev.deviceType().markInterested();
+            }
+        }
+        for (int si = 0; si < sceneBank.getSizeOfBank(); si++) {
+            Scene scene = sceneBank.getScene(si);
+            scene.exists().markInterested();
+            scene.name().markInterested();
+        }
+
+        // Kit introspection proxies (must be created + marked interested during init()).
+        kitTrack = host.createCursorTrack("DRUMSMCP_KIT_TRACK", "DrumsMCP kit track", 0, 0, false);
+        kitTrack.name().markInterested();
+        kitTrack.position().markInterested();
+        kitDeviceBank = kitTrack.createDeviceBank(DEVICE_BANK_SIZE);
+        for (int d = 0; d < kitDeviceBank.getSizeOfBank(); d++) {
+            Device dev = (Device) kitDeviceBank.getItemAt(d);
+            dev.exists().markInterested();
+            dev.name().markInterested();
+            dev.presetName().markInterested();
+            dev.hasDrumPads().markInterested();
+            dev.position().markInterested();
+        }
+        kitDevice = kitTrack.createCursorDevice("DRUMSMCP_KIT_DEVICE", "DrumsMCP kit device", 0,
+                CursorDeviceFollowMode.FIRST_INSTRUMENT_OR_DEVICE);
+        kitDevice.exists().markInterested();
+        kitDevice.name().markInterested();
+        kitDevice.presetName().markInterested();
+        kitDevice.hasDrumPads().markInterested();
+        kitDevice.position().markInterested();
+        kitPadBank = kitDevice.createDrumPadBank(CLIP_GRID_HEIGHT);
+        kitPadBank.cursorIndex().markInterested();
+        for (int p = 0; p < kitPadBank.getSizeOfBank(); p++) {
+            Channel pad = (Channel) kitPadBank.getItemAt(p);
+            pad.exists().markInterested();
+            pad.name().markInterested();
+            pad.mute().markInterested();
+            pad.solo().markInterested();
+            pad.volume().value().markInterested();
+            pad.volume().displayedValue().markInterested();
+            pad.pan().value().markInterested();
+            pad.pan().displayedValue().markInterested();
+        }
+        kitRemoteControls = kitDevice.createCursorRemoteControlsPage(8);
+        kitRemoteControls.pageNames().markInterested();
+        kitRemoteControls.selectedPageIndex().markInterested();
+        kitRemoteControls.pageCount().markInterested();
+        for (int i = 0; i < kitRemoteControls.getParameterCount(); i++) {
+            RemoteControl rc = kitRemoteControls.getParameter(i);
+            rc.exists().markInterested();
+            rc.name().markInterested();
+            rc.value().markInterested();
+            rc.displayedValue().markInterested();
+        }
+
+        // Selected-track and generic-device proxies (used by core list_devices / set_device_param).
+        selectedTrack = host.createCursorTrack("DRUMSMCP_SEL_TRACK", "DrumsMCP selected track", 0, 0, true);
+        selectedTrack.exists().markInterested();
+        selectedTrack.name().markInterested();
+        selectedTrack.position().markInterested();
+
+        devTrack = host.createCursorTrack("DRUMSMCP_DEV_TRACK", "DrumsMCP device track", 0, 0, false);
+        devTrack.exists().markInterested();
+        devTrack.name().markInterested();
+        devTrack.position().markInterested();
+        devDevice = devTrack.createCursorDevice("DRUMSMCP_DEV_DEVICE", "DrumsMCP device", 0,
+                CursorDeviceFollowMode.FIRST_INSTRUMENT_OR_DEVICE);
+        devDevice.exists().markInterested();
+        devDevice.name().markInterested();
+        devDevice.presetName().markInterested();
+        devDevice.position().markInterested();
+        devDevice.hasDrumPads().markInterested();
+        devDevice.isEnabled().markInterested();
+        devDevice.deviceType().markInterested();
+        devRemoteControls = devDevice.createCursorRemoteControlsPage(DEVICE_REMOTE_PAGE_SIZE);
+        devRemoteControls.pageNames().markInterested();
+        devRemoteControls.selectedPageIndex().markInterested();
+        devRemoteControls.pageCount().markInterested();
+        for (int i = 0; i < devRemoteControls.getParameterCount(); i++) {
+            RemoteControl rc = devRemoteControls.getParameter(i);
+            rc.exists().markInterested();
+            rc.name().markInterested();
+            rc.value().markInterested();
+            rc.displayedValue().markInterested();
+        }
+
+        try {
+            server = HttpServer.create(new InetSocketAddress("127.0.0.1", PORT), 0);
+            httpExecutor = Executors.newCachedThreadPool(r -> {
+                Thread t = new Thread(r, "drumsmcp-http");
+                t.setDaemon(true);
+                return t;
+            });
+            server.setExecutor(httpExecutor);
+            server.createContext("/v1/health", ex -> dispatch(ex, this::handleHealth));
+            server.createContext("/v1/project", ex -> dispatch(ex, this::handleProject));
+            server.createContext("/v1/session", ex -> dispatch(ex, this::handleSession));
+            server.createContext("/v1/arranger/clip", ex -> dispatch(ex, this::handleArrangerClip));
+            server.createContext("/v1/arranger/clip/notes", ex -> dispatch(ex, this::handleArrangerNotes));
+            server.createContext("/v1/kit", ex -> dispatch(ex, this::handleKit));
+            server.createContext("/v1/params", ex -> dispatch(ex, this::handleParams));
+            server.createContext("/v1/clip/grid", ex -> dispatch(ex, this::handleGrid));
+            server.createContext("/v1/clip/import", ex -> dispatch(ex, this::handleImport));
+            server.createContext("/v1/5.2/clip/tempo", ex -> dispatch(ex, this::handleClipTempo));
+            server.createContext("/v1/5.2/clip/audio-events", ex -> dispatch(ex, this::handleAudioEvents));
+            server.createContext("/v1/5.2/arranger/clips", ex -> dispatch(ex, this::handleArrangerClips));
+            server.createContext("/v1/clip", ex -> dispatch(ex, this::handleClipDelete));
+            server.createContext("/v1/transport", ex -> dispatch(ex, this::handleTransport));
+            server.createContext("/v1/scene", ex -> dispatch(ex, this::handleScene));
+            server.createContext("/v1/devices", ex -> dispatch(ex, this::handleDevices));
+            server.createContext("/v1/device/param", ex -> dispatch(ex, this::handleDeviceParam));
+            server.start();
+            log("DrumsMCP: v" + BRIDGE_VERSION + " listening on 127.0.0.1:" + PORT);
+        } catch (Throwable t) {
+            log("DrumsMCP: failed to start HTTP server: " + t);
+            stopHttpServer();
+        }
+    }
+
+    @Override
+    public void exit() {
+        stopHttpServer();
+        synchronized (queueLock) {
+            Pending p;
+            while ((p = pendingQueue.poll()) != null) {
+                p.completeNoFinish(503, err("shutting_down", "extension exiting"));
+            }
+            if (current != null) {
+                current.completeNoFinish(503, err("shutting_down", "extension exiting"));
+                current = null;
+            }
+        }
+        log("DrumsMCP: stopped");
+    }
+
+    // ------------------------------------------------------------------
+    // Single-flight Control Surface thread dispatch
+    // ------------------------------------------------------------------
+
+    private final class Pending {
+        final Consumer<Pending> handler;
+        final CompletableFuture<String> future = new CompletableFuture<>();
+        volatile int status = 200;
+
+        Pending(Consumer<Pending> handler) {
+            this.handler = handler;
+        }
+
+        void complete(String body) {
+            complete(200, body);
+        }
+
+        void complete(int status, String body) {
+            this.status = status;
+            future.complete(body);
+            Pending next = null;
+            synchronized (queueLock) {
+                if (current == this) {
+                    current = null;
+                    if (!pendingQueue.isEmpty()) next = this;
+                }
+            }
+            if (next != null) host.requestFlush();
+        }
+
+        void completeNoFinish(int status, String body) {
+            this.status = status;
+            future.complete(body);
+        }
+
+        void fail(Throwable t) {
+            log("DrumsMCP: command error: " + t);
+            complete(500, err("internal_error", t.getClass().getSimpleName() + ": " + String.valueOf(t.getMessage())));
+        }
+    }
+
+    private record Resp(int status, String body) {}
+
+    @Override
+    public void flush() {
+        while (true) {
+            Pending toStart;
+            synchronized (queueLock) {
+                if (current != null) {
+                    if (current.future.isDone()) {
+                        current = null;
+                    } else {
+                        return;
+                    }
+                }
+                current = pendingQueue.poll();
+                if (current == null) return;
+                toStart = current;
+            }
+            try {
+                toStart.handler.accept(toStart);
+            } catch (Throwable t) {
+                toStart.fail(t);
+            }
+            synchronized (queueLock) {
+                if (current == toStart && toStart.future.isDone()) {
+                    current = null;
+                } else if (current == toStart) {
+                    return; // async continuation in progress; complete() will wake queue
+                }
+            }
+        }
+    }
+
+    private Resp callOnBitwig(Consumer<Pending> handler, long timeoutMs) {
+        Pending p = new Pending(handler);
+        synchronized (queueLock) {
+            pendingQueue.add(p);
+        }
+        host.requestFlush();
+        try {
+            String body = p.future.get(timeoutMs, TimeUnit.MILLISECONDS);
+            return new Resp(p.status, body);
+        } catch (TimeoutException e) {
+            return new Resp(504, err("timeout", "timed out after " + timeoutMs + "ms waiting for Bitwig control-surface thread"));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return new Resp(500, err("interrupted", "interrupted while waiting for Bitwig thread"));
+        } catch (ExecutionException e) {
+            return new Resp(500, err("internal_error", "Bitwig thread error: " + e.getCause()));
+        }
+    }
+
+    private interface Cond {
+        boolean test() throws Exception;
+    }
+
+    private interface Act {
+        void run() throws Exception;
+    }
+
+    private void poll(Pending p, long deadlineMs, Cond cond, long intervalMs, Act onTrue, Act onTimeout) {
+        try {
+            if (cond.test()) {
+                onTrue.run();
+                return;
+            }
+        } catch (Throwable t) {
+            p.fail(t);
+            return;
+        }
+        if (System.currentTimeMillis() >= deadlineMs) {
+            try {
+                onTimeout.run();
+            } catch (Throwable t) {
+                p.fail(t);
+            }
+            return;
+        }
+        host.scheduleTask(() -> {
+            try {
+                poll(p, deadlineMs, cond, intervalMs, onTrue, onTimeout);
+            } catch (Throwable t) {
+                p.fail(t);
+            }
+        }, intervalMs);
+    }
+
+    private void later(Pending p, long delayMs, Act action) {
+        host.scheduleTask(() -> {
+            try {
+                action.run();
+            } catch (Throwable t) {
+                p.fail(t);
+            }
+        }, delayMs);
+    }
+
+    // ------------------------------------------------------------------
+    // HTTP plumbing
+    // ------------------------------------------------------------------
+
+    private interface Handler {
+        void handle(HttpExchange ex) throws Exception;
+    }
+
+    private void dispatch(HttpExchange ex, Handler handler) {
+        try {
+            handler.handle(ex);
+        } catch (Throwable t) {
+            log("DrumsMCP: HTTP error: " + t);
+            try {
+                respond(ex, 500, err("internal_error", t.getClass().getSimpleName() + ": " + String.valueOf(t.getMessage())));
+            } catch (IOException ignored) {
+                // already closed
+            }
+        }
+    }
+
+    private boolean requireMethod(HttpExchange ex, String... allowed) throws IOException {
+        String actual = ex.getRequestMethod();
+        for (String a : allowed) {
+            if (a.equalsIgnoreCase(actual)) return true;
+        }
+        respond(ex, 405, err("method_not_allowed", "method " + actual + " not allowed"));
+        return false;
+    }
+
+    private static void respond(HttpExchange ex, int status, String body) throws IOException {
+        byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+        ex.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");
+        ex.getResponseHeaders().set("Cache-Control", "no-store");
+        ex.getResponseHeaders().set("Connection", "close");
+        try {
+            ex.sendResponseHeaders(status, bytes.length);
+            try (OutputStream os = ex.getResponseBody()) {
+                os.write(bytes);
+            }
+        } finally {
+            ex.close();
+        }
+    }
+
+    private void log(String s) {
+        try {
+            host.println(s);
+        } catch (Throwable ignored) {
+            // host gone
+        }
+    }
+
+    private static String err(String code, String message) {
+        return "{\"ok\":false,\"error\":" + Json.quote(code) + ",\"message\":" + Json.quote(message) + "}";
+    }
+
+    private static String fmt(double d) {
+        return Double.isFinite(d) ? Double.toString(d) : "null";
+    }
+
+    private static boolean has(Map<String, Object> m, String key) {
+        return m.containsKey(key);
+    }
+
+    private static String str(Map<String, Object> m, String key, String def) {
+        return MiniJson.asString(m.get(key), def);
+    }
+
+    private static int integer(Map<String, Object> m, String key, int def) {
+        return MiniJson.asInt(m.get(key), def);
+    }
+
+    private static double dbl(Map<String, Object> m, String key, double def) {
+        return MiniJson.asDouble(m.get(key), def);
+    }
+
+    private static boolean bool(Map<String, Object> m, String key, boolean def) {
+        return MiniJson.asBool(m.get(key), def);
+    }
+
+    private static double clamp01(double v) {
+        return Math.max(0.0, Math.min(1.0, v));
+    }
+
+    // ------------------------------------------------------------------
+    // Cursor / track helpers
+    // ------------------------------------------------------------------
+
+    private int resolveTrackIndexByName(String name) {
+        for (int i = 0; i < trackBank.getSizeOfBank(); i++) {
+            Track t = (Track) trackBank.getItemAt(i);
+            if (t.exists().get() && name.equalsIgnoreCase(t.name().get())) return i;
+        }
+        return -1;
+    }
+
+    private int resolveTrackIndex(Map<String, Object> req) {
+        if (has(req, "trackIndex") || has(req, "track")) {
+            int idx = has(req, "trackIndex") ? integer(req, "trackIndex", -1) : integer(req, "track", -1);
+            if (idx >= 0 && idx < TRACK_BANK_SIZE) {
+                Track t = (Track) trackBank.getItemAt(idx);
+                if (t.exists().get()) return idx;
+            }
+            return -1;
+        }
+        String name = str(req, "trackName", "");
+        if (!name.isEmpty()) return resolveTrackIndexByName(name);
+        return -1;
+    }
+
+    private void selectAndFocus(Track target, ClipLauncherSlot slot, String trackName, Pending p, Act onFocused) {
+        try {
+            cursorTrack.selectChannel(target);
+            long d1 = System.currentTimeMillis() + FOCUS_PHASE_MS;
+            poll(p, d1,
+                    () -> slot.hasContent().get() && trackName.equals(cursorTrack.name().get()),
+                    30L,
+                    () -> {
+                        slot.select();
+                        long d2 = System.currentTimeMillis() + FOCUS_PHASE_MS;
+                        poll(p, d2,
+                                () -> cursorClip.exists().get(),
+                                30L,
+                                onFocused,
+                                () -> p.complete(504, err("timeout", "timed out waiting for cursor clip focus")));
+                    },
+                    () -> p.complete(504, err("timeout", "timed out waiting for track selection / clip creation")));
+        } catch (Throwable t) {
+            p.fail(t);
+        }
+    }
+
+    private interface ClipReady {
+        void run(String trackName, ClipLauncherSlot slot, boolean clipExisted) throws Exception;
+    }
+
+    private void withClip(int trackIndex, int slotIndex, boolean create, int lengthBeats, Pending p, ClipReady ready) {
+        try {
+            if (trackIndex < 0 || trackIndex >= trackBank.getSizeOfBank()) {
+                p.complete(404, err("track_not_found", "track index out of range"));
+                return;
+            }
+            Track target = (Track) trackBank.getItemAt(trackIndex);
+            if (!target.exists().get()) {
+                p.complete(404, err("track_not_found", "track does not exist at index " + trackIndex));
+                return;
+            }
+            ClipLauncherSlotBank slots = target.clipLauncherSlotBank();
+            if (slotIndex < 0 || slotIndex >= slots.getSizeOfBank()) {
+                p.complete(400, err("invalid_slot", "slot must be 0.." + (slots.getSizeOfBank() - 1)));
+                return;
+            }
+            ClipLauncherSlot slot = (ClipLauncherSlot) slots.getItemAt(slotIndex);
+            String trackName = target.name().get();
+            boolean existed = slot.hasContent().get();
+            if (!existed) {
+                if (!create) {
+                    ready.run(trackName, slot, false);
+                    return;
+                }
+                slot.createEmptyClip(lengthBeats);
+            }
+            selectAndFocus(target, slot, trackName, p, () -> ready.run(trackName, slot, existed));
+        } catch (Throwable t) {
+            p.fail(t);
+        }
+    }
+
+    private void withDrumDevice(int trackIndex, Pending p, Act onReady) {
+        try {
+            Track target = (Track) trackBank.getItemAt(trackIndex);
+            String trackName = target.name().get();
+            kitTrack.selectChannel(target);
+            long d1 = System.currentTimeMillis() + FOCUS_PHASE_MS;
+            poll(p, d1,
+                    () -> trackName.equals(kitTrack.name().get()),
+                    30L,
+                    () -> later(p, 200L, () -> {
+                        Device found = null;
+                        int devCount = kitDeviceBank.getSizeOfBank();
+                        for (int i = 0; i < devCount; i++) {
+                            Device d = (Device) kitDeviceBank.getItemAt(i);
+                            if (d.exists().get() && d.hasDrumPads().get()) {
+                                found = d;
+                                break;
+                            }
+                        }
+                        if (found == null) {
+                            p.complete(404, err("no_drum_device", "no device with drum pads on track '" + trackName + "'"));
+                            return;
+                        }
+                        kitDevice.selectDevice(found);
+                        long d2 = System.currentTimeMillis() + FOCUS_PHASE_MS;
+                        poll(p, d2,
+                                () -> kitDevice.exists().get() && kitDevice.hasDrumPads().get(),
+                                30L,
+                                () -> later(p, 150L, onReady),
+                                () -> p.complete(504, err("timeout", "timed out focusing drum device")));
+                    }),
+                    () -> p.complete(504, err("timeout", "timed out selecting track for kit")));
+        } catch (Throwable t) {
+            p.fail(t);
+        }
+    }
+
+    private String safeSlotName(ClipLauncherSlot slot) {
+        try {
+            return slot.name().get();
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    private String clipMetaJson(ClipLauncherSlot slot) {
+        return "{\"name\":" + Json.quote(safeSlotName(slot))
+                + ",\"loopStart\":" + fmt(cursorClip.getLoopStart().get())
+                + ",\"loopLength\":" + fmt(cursorClip.getLoopLength().get())
+                + ",\"playStart\":" + fmt(cursorClip.getPlayStart().get())
+                + ",\"playStop\":" + fmt(cursorClip.getPlayStop().get())
+                + ",\"loopEnabled\":" + cursorClip.isLoopEnabled().get() + "}";
+    }
+
+    private String transportStateJson() {
+        double bpm = 0.0;
+        String bpmDisp = "";
+        double positionBeats = 0.0;
+        boolean arrangerRecord = false;
+        try {
+            bpm = transport.tempo().getRaw();
+        } catch (Throwable ignored) {
+            // fallback below
+        }
+        try {
+            bpmDisp = transport.tempo().displayedValue().get();
+        } catch (Throwable ignored) {
+            // best effort
+        }
+        try {
+            positionBeats = transport.playPosition().get();
+        } catch (Throwable ignored) {
+            // best effort
+        }
+        try {
+            arrangerRecord = transport.isArrangerRecordEnabled().get();
+        } catch (Throwable ignored) {
+            // best effort
+        }
+        return "{\"playing\":" + transport.isPlaying().get()
+                + ",\"positionBeats\":" + fmt(positionBeats)
+                + ",\"arrangerRecordEnabled\":" + arrangerRecord
+                + ",\"tempo\":" + fmt(bpm)
+                + ",\"tempoDisplayed\":" + Json.quote(bpmDisp)
+                + ",\"timeSignature\":" + Json.quote(transport.timeSignature().get()) + "}";
+    }
+
+    private String currentRemotePageName() {
+        try {
+            int sel = kitRemoteControls.selectedPageIndex().get();
+            String[] names = kitRemoteControls.pageNames().get();
+            if (names != null && sel >= 0 && sel < names.length) return names[sel];
+        } catch (Throwable ignored) {
+            // best effort
+        }
+        return "";
+    }
+
+    private String padJson(Channel pad, int key) {
+        return "{\"key\":" + key
+                + ",\"name\":" + Json.quote(pad.name().get())
+                + ",\"mute\":" + pad.mute().get()
+                + ",\"solo\":" + pad.solo().get()
+                + ",\"volume\":" + fmt(pad.volume().value().get())
+                + ",\"volumeDisplayed\":" + Json.quote(pad.volume().displayedValue().get())
+                + ",\"pan\":" + fmt(pad.pan().value().get())
+                + ",\"panDisplayed\":" + Json.quote(pad.pan().displayedValue().get())
+                + "}";
+    }
+
+    private String remoteParamJson(int idx) {
+        RemoteControl rc = kitRemoteControls.getParameter(idx);
+        return "{\"index\":" + idx
+                + ",\"name\":" + Json.quote(rc.name().get())
+                + ",\"value\":" + fmt(rc.value().get())
+                + ",\"displayed\":" + Json.quote(rc.displayedValue().get())
+                + "}";
+    }
+
+    // ------------------------------------------------------------------
+    // GET /v1/health
+    // ------------------------------------------------------------------
+
+    private void handleHealth(HttpExchange ex) throws Exception {
+        if (!requireMethod(ex, "GET")) return;
+        Resp r = callOnBitwig(p -> {
+            StringBuilder sb = new StringBuilder();
+            sb.append("{\"ok\":true");
+            sb.append(",\"bridgeVersion\":").append(Json.quote(BRIDGE_VERSION));
+            sb.append(",\"hostVersion\":").append(Json.quote("bitwig-" + host.getHostVersion()));
+            sb.append(",\"hostProduct\":").append(Json.quote(host.getHostProduct()));
+            sb.append(",\"hostVendor\":").append(Json.quote(host.getHostVendor()));
+            sb.append(",\"apiVersion\":").append(host.getHostApiVersion());
+            sb.append(",\"requiredApiVersion\":").append(getExtensionDefinition().getRequiredAPIVersion());
+            sb.append(",\"importerExtension\":").append(Json.quote(BwmcpImporterDefinition.EXTENSION));
+            sb.append(",\"thread\":").append(Json.quote(Thread.currentThread().getName()));
+            sb.append(",\"port\":").append(PORT);
+            sb.append(",\"transport\":").append(transportStateJson());
+            sb.append('}');
+            p.complete(sb.toString());
+        }, 4000L);
+        respond(ex, r.status, r.body);
+    }
+
+    // ------------------------------------------------------------------
+    // GET /v1/project
+    // ------------------------------------------------------------------
+
+    private void handleProject(HttpExchange ex) throws Exception {
+        if (!requireMethod(ex, "GET")) return;
+        Resp r = callOnBitwig(p -> {
+            String name = "";
+            try {
+                name = application.projectName().get();
+            } catch (Throwable ignored) {
+                // best effort
+            }
+            boolean modified = false;
+            try {
+                modified = project.isModified().get();
+            } catch (Throwable ignored) {
+                // best effort
+            }
+            String body = "{\"ok\":true"
+                    + ",\"bridgeVersion\":" + Json.quote(BRIDGE_VERSION)
+                    + ",\"name\":" + Json.quote(name == null ? "" : name)
+                    + ",\"modified\":" + modified
+                    + "}";
+            p.complete(body);
+        }, 4000L);
+        respond(ex, r.status, r.body);
+    }
+
+    // ------------------------------------------------------------------
+    // GET /v1/session
+    // ------------------------------------------------------------------
+
+    private void handleSession(HttpExchange ex) throws Exception {
+        if (!requireMethod(ex, "GET")) return;
+        Resp r = callOnBitwig(p -> {
+            StringBuilder sb = new StringBuilder();
+            sb.append("{\"ok\":true");
+            sb.append(",\"bridgeVersion\":").append(Json.quote(BRIDGE_VERSION));
+            sb.append(",\"transport\":").append(transportStateJson());
+            sb.append(",\"tracks\":[");
+            boolean firstTrack = true;
+            List<String> occupied = new ArrayList<>();
+            for (int t = 0; t < TRACK_BANK_SIZE; t++) {
+                Track track = (Track) trackBank.getItemAt(t);
+                if (!track.exists().get()) continue;
+                String trackName = track.name().get();
+                boolean hasDrums = false;
+                DeviceBank db = trackDeviceBanks[t];
+                if (db != null) {
+                    for (int d = 0; d < db.getSizeOfBank(); d++) {
+                        Device dev = (Device) db.getItemAt(d);
+                        if (dev.exists().get() && dev.hasDrumPads().get()) {
+                            hasDrums = true;
+                            break;
+                        }
+                    }
+                }
+                if (!firstTrack) sb.append(',');
+                firstTrack = false;
+                sb.append("{\"index\":").append(t)
+                        .append(",\"name\":").append(Json.quote(trackName))
+                        .append(",\"type\":").append(Json.quote(track.trackType().get()))
+                        .append(",\"hasDrumPads\":").append(hasDrums)
+                        .append(",\"mute\":").append(track.mute().get())
+                        .append(",\"solo\":").append(track.solo().get())
+                        .append(",\"armed\":").append(track.arm().get())
+                        .append(",\"volume\":").append(fmt(track.volume().value().get()))
+                        .append('}');
+
+                ClipLauncherSlotBank slots = track.clipLauncherSlotBank();
+                for (int s = 0; s < slots.getSizeOfBank(); s++) {
+                    ClipLauncherSlot slot = (ClipLauncherSlot) slots.getItemAt(s);
+                    if (!slot.hasContent().get()) continue;
+                    occupied.add("{\"trackIndex\":" + t
+                            + ",\"trackName\":" + Json.quote(trackName)
+                            + ",\"slot\":" + s
+                            + ",\"name\":" + Json.quote(safeSlotName(slot))
+                            + ",\"playing\":" + slot.isPlaying().get()
+                            + ",\"queued\":" + slot.isPlaybackQueued().get()
+                            + "}");
+                }
+            }
+            sb.append(']');
+            sb.append(",\"scenes\":[");
+            int sceneCount = sceneBank.getSizeOfBank();
+            boolean firstScene = true;
+            for (int si = 0; si < sceneCount; si++) {
+                Scene scene = sceneBank.getScene(si);
+                String sname = "";
+                try {
+                    sname = scene.name().get();
+                } catch (Throwable ignored) {
+                    // best effort
+                }
+                if (!firstScene) sb.append(',');
+                firstScene = false;
+                sb.append("{\"index\":").append(si).append(",\"name\":").append(Json.quote(sname)).append('}');
+            }
+            sb.append(']');
+            sb.append(",\"occupiedSlots\":[").append(String.join(",", occupied)).append(']');
+            sb.append('}');
+            p.complete(sb.toString());
+        }, 8000L);
+        respond(ex, r.status, r.body);
+    }
+
+    // ------------------------------------------------------------------
+    // GET / POST /v1/arranger/clip (currently selected Arrangement clip)
+    // ------------------------------------------------------------------
+
+    private String arrangerClipJson() {
+        StringBuilder sb = new StringBuilder();
+        sb.append("{\"ok\":true");
+        boolean exists = arrangerClip.exists().get();
+        String trackName = "";
+        int trackIndex = -1;
+        try {
+            trackName = arrangerClip.getTrack().name().get();
+            trackIndex = arrangerClip.getTrack().position().get();
+        } catch (Throwable ignored) {
+            // best effort
+        }
+        sb.append(",\"exists\":").append(exists);
+        sb.append(",\"trackIndex\":").append(trackIndex);
+        sb.append(",\"trackName\":").append(Json.quote(trackName));
+        if (exists) {
+            sb.append(",\"loopStart\":").append(fmt(arrangerClip.getLoopStart().get()));
+            sb.append(",\"loopLength\":").append(fmt(arrangerClip.getLoopLength().get()));
+            sb.append(",\"playStart\":").append(fmt(arrangerClip.getPlayStart().get()));
+            sb.append(",\"playStop\":").append(fmt(arrangerClip.getPlayStop().get()));
+            sb.append(",\"loopEnabled\":").append(arrangerClip.isLoopEnabled().get());
+        }
+        sb.append('}');
+        return sb.toString();
+    }
+
+    private void handleArrangerClip(HttpExchange ex) throws Exception {
+        if ("GET".equalsIgnoreCase(ex.getRequestMethod())) {
+            Resp r = callOnBitwig(p -> p.complete(arrangerClipJson()), 8000L);
+            respond(ex, r.status, r.body);
+            return;
+        }
+        if (!requireMethod(ex, "POST")) return;
+        Map<String, Object> req = Params.requestMap(ex);
+        final boolean setLoopEnabled = has(req, "loopEnabled");
+        final boolean loopEnabledVal = bool(req, "loopEnabled", false);
+        final boolean setLoopStart = has(req, "loopStart");
+        final double loopStartVal = dbl(req, "loopStart", 0.0);
+        final boolean setLoopLength = has(req, "loopLength");
+        final double loopLengthVal = dbl(req, "loopLength", 0.0);
+        final boolean setPlayStart = has(req, "playStart");
+        final double playStartVal = dbl(req, "playStart", 0.0);
+        final boolean setPlayStop = has(req, "playStop");
+        final double playStopVal = dbl(req, "playStop", 0.0);
+        if (!(setLoopEnabled || setLoopStart || setLoopLength || setPlayStart || setPlayStop)) {
+            respond(ex, 400, err("bad_request", "one of loopEnabled, loopStart, loopLength, playStart, playStop is required"));
+            return;
+        }
+        if ((setLoopStart && (!Double.isFinite(loopStartVal) || loopStartVal < 0))
+                || (setLoopLength && (!Double.isFinite(loopLengthVal) || loopLengthVal <= 0))
+                || (setPlayStart && (!Double.isFinite(playStartVal) || playStartVal < 0))
+                || (setPlayStop && (!Double.isFinite(playStopVal) || playStopVal <= 0))) {
+            respond(ex, 400, err("bad_request", "invalid clip time value"));
+            return;
+        }
+        Resp r = callOnBitwig(p -> {
+            if (!arrangerClip.exists().get()) {
+                p.complete(404, err("no_clip", "no Arrangement clip is selected"));
+                return;
+            }
+            try {
+                if (setLoopEnabled) arrangerClip.isLoopEnabled().set(loopEnabledVal);
+                if (setLoopStart) arrangerClip.getLoopStart().set(loopStartVal);
+                if (setLoopLength) arrangerClip.getLoopLength().set(loopLengthVal);
+                if (setPlayStart) arrangerClip.getPlayStart().set(playStartVal);
+                if (setPlayStop) arrangerClip.getPlayStop().set(playStopVal);
+            } catch (Throwable t) {
+                p.fail(t);
+                return;
+            }
+            later(p, 200, () -> p.complete(arrangerClipJson()));
+        }, 8000L);
+        respond(ex, r.status, r.body);
+    }
+
+    // ------------------------------------------------------------------
+    // POST /v1/arranger/clip/notes (write notes into selected Arrangement clip)
+    // ------------------------------------------------------------------
+
+    private void handleArrangerNotes(HttpExchange ex) throws Exception {
+        if (!requireMethod(ex, "POST")) return;
+        Map<String, Object> req = Params.requestMap(ex);
+        final double stepSize = dbl(req, "stepSize", DEFAULT_STEP_SIZE);
+        if (!(stepSize > 0.0) || !Double.isFinite(stepSize)) {
+            respond(ex, 400, err("bad_request", "stepSize must be > 0"));
+            return;
+        }
+        final String mode = str(req, "mode", "replace").toLowerCase();
+        if (!mode.equals("replace") && !mode.equals("merge")) {
+            respond(ex, 400, err("bad_request", "mode must be replace or merge"));
+            return;
+        }
+        Object notesObj = req.get("notes");
+        if (!(notesObj instanceof List<?>)) {
+            respond(ex, 400, err("bad_request", "notes array is required"));
+            return;
+        }
+        final List<GridNoteSpec> specs;
+        try {
+            specs = parseGridNotes(MiniJson.asList(notesObj), stepSize);
+        } catch (IllegalArgumentException e) {
+            respond(ex, 400, err("bad_request", e.getMessage()));
+            return;
+        }
+        Resp r = callOnBitwig(p -> {
+            if (!arrangerClip.exists().get()) {
+                p.complete(404, err("no_clip", "no Arrangement clip is selected"));
+                return;
+            }
+            try {
+                arrangerClip.setStepSize(stepSize);
+                arrangerClip.scrollToKey(0);
+                arrangerClip.scrollToStep(0);
+                if ("replace".equals(mode)) {
+                    arrangerClip.clearSteps();
+                }
+                for (GridNoteSpec s : specs) {
+                    int velInt = (int) Math.max(1, Math.min(127, Math.round(s.velocity * 127.0)));
+                    arrangerClip.setStep(s.channel, s.x, s.y, velInt, s.duration);
+                }
+            } catch (Throwable t) {
+                p.fail(t);
+                return;
+            }
+            List<int[]> expected = new ArrayList<>();
+            for (GridNoteSpec s : specs) {
+                expected.add(new int[] {s.channel, s.x, s.y});
+            }
+            later(p, 400L, () -> {
+                long deadline = System.currentTimeMillis() + 8000L;
+                poll(p, deadline,
+                        () -> {
+                            for (int[] cell : expected) {
+                                NoteStep ns = arrangerClip.getStep(cell[0], cell[1], cell[2]);
+                                if (ns == null || ns.state() == null || "Empty".equals(ns.state().name())) {
+                                    return false;
+                                }
+                            }
+                            return true;
+                        },
+                        100L,
+                        () -> {
+                            try {
+                                StringBuilder sb = new StringBuilder();
+                                sb.append("{\"ok\":true");
+                                sb.append(",\"mode\":").append(Json.quote(mode));
+                                sb.append(",\"stepSize\":").append(fmt(stepSize));
+                                sb.append(",\"notesWritten\":").append(specs.size());
+                                sb.append(",\"writeVerified\":true");
+                                sb.append(",\"clip\":").append(arrangerClipJson());
+                                sb.append('}');
+                                p.complete(sb.toString());
+                            } catch (Throwable t) {
+                                p.fail(t);
+                            }
+                        },
+                        () -> p.complete(504, err("timeout", "timed out verifying Arrangement step grid write")));
+            });
+        }, 120000L);
+        respond(ex, r.status, r.body);
+    }
+
+    // ------------------------------------------------------------------
+    // GET /v1/kit
+    // ------------------------------------------------------------------
+
+    private void handleKit(HttpExchange ex) throws Exception {
+        if (!requireMethod(ex, "GET")) return;
+        Map<String, Object> req = Params.requestMap(ex);
+        Resp r = callOnBitwig(p -> {
+            int trackIdx = resolveTrackIndex(req);
+            if (trackIdx < 0) {
+                p.complete(404, err("track_not_found", "trackName or trackIndex not found"));
+                return;
+            }
+            String trackName = ((Track) trackBank.getItemAt(trackIdx)).name().get();
+            withDrumDevice(trackIdx, p, () -> {
+                try {
+                    StringBuilder sb = new StringBuilder();
+                    sb.append("{\"ok\":true");
+                    sb.append(",\"trackIndex\":").append(trackIdx);
+                    sb.append(",\"trackName\":").append(Json.quote(trackName));
+                    sb.append(",\"device\":{\"name\":").append(Json.quote(kitDevice.name().get()))
+                            .append(",\"preset\":").append(Json.quote(kitDevice.presetName().get()))
+                            .append(",\"hasDrumPads\":").append(kitDevice.hasDrumPads().get())
+                            .append(",\"position\":").append(kitDevice.position().get()).append('}');
+                    sb.append(",\"pads\":[");
+                    boolean firstPad = true;
+                    int bankSize = kitPadBank.getSizeOfBank();
+                    for (int i = 0; i < bankSize; i++) {
+                        Channel pad = (Channel) kitPadBank.getItemAt(i);
+                        if (!pad.exists().get()) continue;
+                        if (!firstPad) sb.append(',');
+                        firstPad = false;
+                        sb.append(padJson(pad, i));
+                    }
+                    sb.append(']');
+                    sb.append(",\"remoteControls\":{\"pageName\":").append(Json.quote(currentRemotePageName()))
+                            .append(",\"pageIndex\":").append(kitRemoteControls.selectedPageIndex().get())
+                            .append(",\"pageCount\":").append(kitRemoteControls.pageCount().get())
+                            .append(",\"parameters\":[");
+                    int rcCount = kitRemoteControls.getParameterCount();
+                    for (int i = 0; i < rcCount; i++) {
+                        if (i > 0) sb.append(',');
+                        sb.append(remoteParamJson(i));
+                    }
+                    sb.append("]}}");
+                    p.complete(sb.toString());
+                } catch (Throwable t) {
+                    p.fail(t);
+                }
+            });
+        }, 12000L);
+        respond(ex, r.status, r.body);
+    }
+
+    // ------------------------------------------------------------------
+    // POST /v1/params
+    // ------------------------------------------------------------------
+
+    private static final class ParamsResult {
+        int padKey = -1;
+        int remoteIndex = -1;
+    }
+
+    private String paramsResponse(int trackIdx, String trackName, ParamsResult res, boolean includePad, boolean includeRemote) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("{\"ok\":true");
+        sb.append(",\"trackIndex\":").append(trackIdx);
+        sb.append(",\"trackName\":").append(Json.quote(trackName));
+        if (includePad && res.padKey >= 0) {
+            Channel pad = (Channel) kitPadBank.getItemAt(res.padKey);
+            sb.append(",\"pad\":").append(padJson(pad, res.padKey));
+        }
+        if (includeRemote && res.remoteIndex >= 0) {
+            sb.append(",\"remote\":{\"pageName\":").append(Json.quote(currentRemotePageName()))
+                    .append(",\"pageIndex\":").append(kitRemoteControls.selectedPageIndex().get())
+                    .append(",\"pageCount\":").append(kitRemoteControls.pageCount().get())
+                    .append(",\"param\":").append(remoteParamJson(res.remoteIndex)).append('}');
+        }
+        sb.append('}');
+        return sb.toString();
+    }
+
+    private void handleParams(HttpExchange ex) throws Exception {
+        if (!requireMethod(ex, "POST")) return;
+        Map<String, Object> req = Params.requestMap(ex);
+        final boolean hasPadKey = has(req, "padKey");
+        final int padKey = hasPadKey ? integer(req, "padKey", -1) : -1;
+        final boolean hasMute = has(req, "mute");
+        final boolean muteVal = bool(req, "mute", false);
+        final boolean hasSolo = has(req, "solo");
+        final boolean soloVal = bool(req, "solo", false);
+        final boolean hasVolume = has(req, "volume");
+        final double volumeVal = dbl(req, "volume", 0.0);
+        final boolean hasPan = has(req, "pan");
+        final double panVal = dbl(req, "pan", 0.0);
+        final boolean hasParamIndex = has(req, "paramIndex");
+        final int paramIndexVal = hasParamIndex ? integer(req, "paramIndex", -1) : -1;
+        final String paramName = str(req, "paramName", "");
+        final boolean hasValue = has(req, "value");
+        final double valueVal = dbl(req, "value", 0.0);
+        final boolean hasPageIndex = has(req, "pageIndex");
+        final int pageIndexVal = hasPageIndex ? integer(req, "pageIndex", -1) : -1;
+
+        final boolean padTouched = hasPadKey && (hasMute || hasSolo || hasVolume || hasPan);
+        final boolean remoteTouched = hasParamIndex || !paramName.isEmpty();
+        if (!padTouched && !remoteTouched) {
+            respond(ex, 400, err("bad_request", "provide padKey + mute/solo/volume/pan and/or paramIndex/paramName"));
+            return;
+        }
+        if ((hasMute || hasSolo || hasVolume || hasPan) && !hasPadKey) {
+            respond(ex, 400, err("bad_request", "padKey is required for pad changes"));
+            return;
+        }
+        if (hasVolume && (volumeVal < 0.0 || volumeVal > 1.0)) {
+            respond(ex, 400, err("bad_request", "volume must be normalized 0..1"));
+            return;
+        }
+        if (hasPan && (panVal < -1.0 || panVal > 1.0)) {
+            respond(ex, 400, err("bad_request", "pan must be -1..1"));
+            return;
+        }
+        if (remoteTouched && hasValue && (valueVal < 0.0 || valueVal > 1.0)) {
+            respond(ex, 400, err("bad_request", "value must be normalized 0..1"));
+            return;
+        }
+
+        Resp r = callOnBitwig(p -> {
+            int trackIdx = resolveTrackIndex(req);
+            if (trackIdx < 0) {
+                p.complete(404, err("track_not_found", "trackName or trackIndex not found"));
+                return;
+            }
+            String trackName = ((Track) trackBank.getItemAt(trackIdx)).name().get();
+            withDrumDevice(trackIdx, p, () -> {
+                try {
+                    ParamsResult res = new ParamsResult();
+                    if (padTouched) {
+                        if (padKey < 0 || padKey >= kitPadBank.getSizeOfBank()) {
+                            p.complete(404, err("pad_not_found", "pad key out of range: " + padKey));
+                            return;
+                        }
+                        Channel pad = (Channel) kitPadBank.getItemAt(padKey);
+                        if (!pad.exists().get()) {
+                            p.complete(404, err("pad_not_found", "no pad at key " + padKey));
+                            return;
+                        }
+                        if (hasMute) pad.mute().set(muteVal);
+                        if (hasSolo) pad.solo().set(soloVal);
+                        if (hasVolume) pad.volume().value().setImmediately(volumeVal);
+                        if (hasPan) pad.pan().value().setImmediately(panVal);
+                        res.padKey = padKey;
+                    }
+                    if (remoteTouched) {
+                        if (hasPageIndex) {
+                            int pc = kitRemoteControls.pageCount().get();
+                            if (pageIndexVal < 0 || pageIndexVal >= pc) {
+                                p.complete(404, err("page_not_found", "pageIndex must be 0.." + (pc - 1)));
+                                return;
+                            }
+                            if (kitRemoteControls.selectedPageIndex().get() != pageIndexVal) {
+                                kitRemoteControls.selectedPageIndex().set(pageIndexVal);
+                            }
+                        }
+                        later(p, 180L, () -> {
+                            try {
+                                int count = kitRemoteControls.getParameterCount();
+                                int idx = -1;
+                                if (hasParamIndex) {
+                                    if (paramIndexVal < 0 || paramIndexVal >= count) {
+                                        p.complete(404, err("param_not_found", "paramIndex must be 0.." + (count - 1)));
+                                        return;
+                                    }
+                                    idx = paramIndexVal;
+                                } else {
+                                    for (int i = 0; i < count; i++) {
+                                        RemoteControl rc = kitRemoteControls.getParameter(i);
+                                        if (rc.name().get().equalsIgnoreCase(paramName)) {
+                                            idx = i;
+                                            break;
+                                        }
+                                    }
+                                    if (idx < 0) {
+                                        p.complete(404, err("param_not_found", "no remote control named '" + paramName + "' on current page"));
+                                        return;
+                                    }
+                                }
+                                if (hasValue) {
+                                    kitRemoteControls.getParameter(idx).value().setImmediately(valueVal);
+                                }
+                                res.remoteIndex = idx;
+                                later(p, 200L, () -> p.complete(paramsResponse(trackIdx, trackName, res, padTouched, true)));
+                            } catch (Throwable t) {
+                                p.fail(t);
+                            }
+                        });
+                    } else {
+                        later(p, 200L, () -> p.complete(paramsResponse(trackIdx, trackName, res, true, false)));
+                    }
+                } catch (Throwable t) {
+                    p.fail(t);
+                }
+            });
+        }, 15000L);
+        respond(ex, r.status, r.body);
+    }
+
+    // ------------------------------------------------------------------
+    // POST /v1/scene (launch_scene)
+    // ------------------------------------------------------------------
+
+    private String safeSceneName(Scene scene) {
+        try {
+            String n = scene.name().get();
+            return n == null ? "" : n;
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    private void handleScene(HttpExchange ex) throws Exception {
+        if (!requireMethod(ex, "POST")) return;
+        Map<String, Object> req = Params.requestMap(ex);
+        final boolean hasIndex = has(req, "sceneIndex");
+        final String nameRaw = str(req, "sceneName", "");
+        final boolean hasName = nameRaw != null && !nameRaw.trim().isEmpty();
+        if (!hasIndex && !hasName) {
+            respond(ex, 400, err("bad_request", "sceneIndex or sceneName is required"));
+            return;
+        }
+        final int indexVal = hasIndex ? integer(req, "sceneIndex", -1) : -1;
+        final String nameVal = hasName ? nameRaw.trim() : "";
+        Resp r = callOnBitwig(p -> {
+            int resolvedIndex = -1;
+            String resolvedName = "";
+            if (hasIndex) {
+                if (indexVal < 0 || indexVal >= sceneBank.getSizeOfBank()) {
+                    p.complete(404, err("scene_not_found", "sceneIndex out of range: " + indexVal));
+                    return;
+                }
+                Scene sc = sceneBank.getScene(indexVal);
+                if (!sc.exists().get()) {
+                    p.complete(404, err("scene_not_found", "no scene at index " + indexVal));
+                    return;
+                }
+                resolvedIndex = indexVal;
+                resolvedName = safeSceneName(sc);
+            }
+            if (hasName) {
+                List<Integer> exact = new ArrayList<>();
+                List<Integer> partial = new ArrayList<>();
+                int n = sceneBank.getSizeOfBank();
+                for (int i = 0; i < n; i++) {
+                    Scene sc = sceneBank.getScene(i);
+                    if (!sc.exists().get()) continue;
+                    String sn = safeSceneName(sc);
+                    if (sn.equalsIgnoreCase(nameVal)) {
+                        exact.add(i);
+                    } else if (!sn.isEmpty() && sn.toLowerCase().contains(nameVal.toLowerCase())) {
+                        partial.add(i);
+                    }
+                }
+                List<Integer> hits = !exact.isEmpty() ? exact : partial;
+                if (hits.isEmpty()) {
+                    p.complete(404, err("scene_not_found", "no scene named '" + nameVal + "'"));
+                    return;
+                }
+                if (hits.size() > 1) {
+                    p.complete(400, err("ambiguous_scene", "scene name '" + nameVal + "' is ambiguous"));
+                    return;
+                }
+                int nameIdx = hits.get(0);
+                if (resolvedIndex >= 0 && nameIdx != resolvedIndex) {
+                    p.complete(400, err("bad_request", "sceneIndex and sceneName resolve to different scenes"));
+                    return;
+                }
+                resolvedIndex = nameIdx;
+                resolvedName = safeSceneName(sceneBank.getScene(nameIdx));
+            }
+            final int idx = resolvedIndex;
+            final String sceneName = resolvedName;
+            sceneBank.launchScene(idx);
+            later(p, 200L, () -> {
+                StringBuilder sb = new StringBuilder();
+                sb.append("{\"ok\":true");
+                sb.append(",\"sceneIndex\":").append(idx);
+                sb.append(",\"sceneName\":").append(Json.quote(sceneName));
+                sb.append(",\"launched\":true");
+                sb.append(",\"transport\":").append(transportStateJson());
+                sb.append('}');
+                p.complete(sb.toString());
+            });
+        }, 10000L);
+        respond(ex, r.status, r.body);
+    }
+
+    // ------------------------------------------------------------------
+    // Generic track selection + devices (/v1/devices, /v1/device/param)
+    // ------------------------------------------------------------------
+
+    private static final class ResolvedTrack {
+        int index = -1;
+        int status = 200;
+        String errorCode = null;
+        String errorMessage = null;
+    }
+
+    private ResolvedTrack resolveTrackOrSelected(Map<String, Object> req) {
+        ResolvedTrack r = new ResolvedTrack();
+        boolean hasIndex = has(req, "trackIndex") || has(req, "track");
+        String name = str(req, "trackName", "");
+        if (hasIndex || (name != null && !name.isEmpty())) {
+            int idx = resolveTrackIndex(req);
+            if (idx < 0) {
+                r.status = 404;
+                r.errorCode = "track_not_found";
+                r.errorMessage = "trackName or trackIndex not found";
+                return r;
+            }
+            r.index = idx;
+            return r;
+        }
+        if (selectedTrack != null && selectedTrack.exists().get()) {
+            int pos = -1;
+            try {
+                pos = selectedTrack.position().get();
+            } catch (Throwable ignored) {
+                // fallback by name below
+            }
+            if (pos >= 0 && pos < TRACK_BANK_SIZE) {
+                Track t = (Track) trackBank.getItemAt(pos);
+                if (t.exists().get()) {
+                    r.index = pos;
+                    return r;
+                }
+            }
+            String sname = "";
+            try {
+                String n = selectedTrack.name().get();
+                sname = n == null ? "" : n;
+            } catch (Throwable ignored) {
+                // no name
+            }
+            if (!sname.isEmpty()) {
+                int idx = resolveTrackIndexByName(sname);
+                if (idx >= 0) {
+                    r.index = idx;
+                    return r;
+                }
+            }
+        }
+        r.status = 409;
+        r.errorCode = "precondition_failed";
+        r.errorMessage = "no selected track";
+        return r;
+    }
+
+    private static final class ParamInfo {
+        int index;
+        String name = "";
+        double value;
+        String displayed = "";
+        int pageIndex = -1;
+    }
+
+    private static final class DeviceInfo {
+        int index;
+        String name = "";
+        String type = "";
+        String category = "";
+        boolean enabled;
+        boolean bypassed;
+        boolean hasDrumPads;
+        List<ParamInfo> parameters = new ArrayList<>();
+    }
+
+    private String safeDevName(Device dev) {
+        try {
+            String n = dev.name().get();
+            return n == null ? "" : n;
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    private String deviceTypeString(Device dev) {
+        try {
+            String t = dev.deviceType().get();
+            return t == null ? "" : t;
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    private String deviceCategory(Device dev, String type) {
+        try {
+            if (dev.hasDrumPads().get()) return "drum";
+        } catch (Throwable ignored) {
+            // best effort
+        }
+        String tl = type == null ? "" : type.toLowerCase();
+        if (tl.contains("instrument")) return "instrument";
+        if (tl.contains("audio") || tl.contains("effect")) return "effect";
+        if (tl.contains("container") || tl.contains("layer")) return "container";
+        return "";
+    }
+
+    private List<DeviceInfo> readTrackDevices(int trackIdx) {
+        List<DeviceInfo> out = new ArrayList<>();
+        DeviceBank db = trackDeviceBanks[trackIdx];
+        if (db == null) return out;
+        for (int d = 0; d < db.getSizeOfBank(); d++) {
+            Device dev = (Device) db.getItemAt(d);
+            try {
+                if (!dev.exists().get()) continue;
+            } catch (Throwable ignored) {
+                continue;
+            }
+            DeviceInfo info = new DeviceInfo();
+            info.index = d;
+            info.name = safeDevName(dev);
+            info.type = deviceTypeString(dev);
+            info.category = deviceCategory(dev, info.type);
+            try {
+                info.enabled = dev.isEnabled().get();
+            } catch (Throwable ignored) {
+                info.enabled = false;
+            }
+            info.bypassed = !info.enabled;
+            try {
+                info.hasDrumPads = dev.hasDrumPads().get();
+            } catch (Throwable ignored) {
+                info.hasDrumPads = false;
+            }
+            out.add(info);
+        }
+        return out;
+    }
+
+    private String devicesResponse(int trackIdx, List<DeviceInfo> infos, boolean includeParams) {
+        String trackName = "";
+        try {
+            trackName = ((Track) trackBank.getItemAt(trackIdx)).name().get();
+        } catch (Throwable ignored) {
+            // best effort
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append("{\"ok\":true");
+        sb.append(",\"trackIndex\":").append(trackIdx);
+        sb.append(",\"trackName\":").append(Json.quote(trackName == null ? "" : trackName));
+        sb.append(",\"count\":").append(infos.size());
+        sb.append(",\"devices\":[");
+        for (int i = 0; i < infos.size(); i++) {
+            DeviceInfo d = infos.get(i);
+            if (i > 0) sb.append(',');
+            sb.append("{\"index\":").append(d.index);
+            sb.append(",\"name\":").append(Json.quote(d.name));
+            sb.append(",\"type\":").append(Json.quote(d.type));
+            sb.append(",\"category\":").append(Json.quote(d.category));
+            sb.append(",\"enabled\":").append(d.enabled);
+            sb.append(",\"bypassed\":").append(d.bypassed);
+            sb.append(",\"hasDrumPads\":").append(d.hasDrumPads);
+            if (includeParams) {
+                sb.append(",\"parameters\":[");
+                for (int j = 0; j < d.parameters.size(); j++) {
+                    ParamInfo p = d.parameters.get(j);
+                    if (j > 0) sb.append(',');
+                    sb.append("{\"index\":").append(p.index);
+                    sb.append(",\"name\":").append(Json.quote(p.name));
+                    sb.append(",\"value\":").append(fmt(p.value));
+                    sb.append(",\"displayed\":").append(Json.quote(p.displayed));
+                    if (p.pageIndex >= 0) sb.append(",\"pageIndex\":").append(p.pageIndex);
+                    sb.append('}');
+                }
+                sb.append(']');
+            }
+            sb.append('}');
+        }
+        sb.append("]}");
+        return sb.toString();
+    }
+
+    private List<ParamInfo> readRemoteParameters() {
+        List<ParamInfo> params = new ArrayList<>();
+        int pageIndex = -1;
+        try {
+            pageIndex = devRemoteControls.selectedPageIndex().get();
+        } catch (Throwable ignored) {
+            // best effort
+        }
+        int count = 0;
+        try {
+            count = devRemoteControls.getParameterCount();
+        } catch (Throwable ignored) {
+            // best effort
+        }
+        for (int i = 0; i < count; i++) {
+            RemoteControl rc = devRemoteControls.getParameter(i);
+            boolean exists = false;
+            try {
+                exists = rc.exists().get();
+            } catch (Throwable ignored) {
+                // treat as absent
+            }
+            if (!exists) continue;
+            ParamInfo p = new ParamInfo();
+            p.index = i;
+            try {
+                String n = rc.name().get();
+                p.name = n == null ? "" : n;
+            } catch (Throwable ignored) {
+                p.name = "";
+            }
+            try {
+                p.value = rc.value().get();
+            } catch (Throwable ignored) {
+                p.value = 0.0;
+            }
+            try {
+                String d = rc.displayedValue().get();
+                p.displayed = d == null ? "" : d;
+            } catch (Throwable ignored) {
+                p.displayed = "";
+            }
+            p.pageIndex = pageIndex;
+            params.add(p);
+        }
+        return params;
+    }
+
+    private void collectDeviceParams(Pending p, int trackIdx, List<DeviceInfo> infos, int pos) {
+        if (pos >= infos.size()) {
+            p.complete(devicesResponse(trackIdx, infos, true));
+            return;
+        }
+        DeviceInfo info = infos.get(pos);
+        DeviceBank db = trackDeviceBanks[trackIdx];
+        if (db == null) {
+            info.parameters = new ArrayList<>();
+            collectDeviceParams(p, trackIdx, infos, pos + 1);
+            return;
+        }
+        Device dev;
+        try {
+            dev = (Device) db.getItemAt(info.index);
+        } catch (Throwable t) {
+            p.fail(t);
+            return;
+        }
+        devDevice.selectDevice(dev);
+        long deadline = System.currentTimeMillis() + FOCUS_PHASE_MS;
+        poll(p, deadline,
+                () -> {
+                    if (!devDevice.exists().get()) return false;
+                    return info.name.equals(safeDevName(devDevice));
+                },
+                30L,
+                () -> later(p, 140L, () -> {
+                    try {
+                        info.parameters = readRemoteParameters();
+                        collectDeviceParams(p, trackIdx, infos, pos + 1);
+                    } catch (Throwable t) {
+                        p.fail(t);
+                    }
+                }),
+                () -> p.complete(504, err("timeout", "timed out focusing device '" + info.name + "' for parameters")));
+    }
+
+    private void handleDevices(HttpExchange ex) throws Exception {
+        if (!requireMethod(ex, "GET")) return;
+        Map<String, Object> req = Params.requestMap(ex);
+        final boolean includeParams = bool(req, "includeParameters", false);
+        Resp r = callOnBitwig(p -> {
+            ResolvedTrack rt = resolveTrackOrSelected(req);
+            if (rt.index < 0) {
+                p.complete(rt.status, err(rt.errorCode, rt.errorMessage));
+                return;
+            }
+            final int trackIdx = rt.index;
+            final List<DeviceInfo> infos = readTrackDevices(trackIdx);
+            if (!includeParams || infos.isEmpty()) {
+                p.complete(devicesResponse(trackIdx, infos, includeParams));
+                return;
+            }
+            Track target = (Track) trackBank.getItemAt(trackIdx);
+            final String trackName;
+            try {
+                String tn = target.name().get();
+                trackName = tn == null ? "" : tn;
+            } catch (Throwable t) {
+                p.fail(t);
+                return;
+            }
+            devTrack.selectChannel(target);
+            long deadline = System.currentTimeMillis() + FOCUS_PHASE_MS;
+            poll(p, deadline,
+                    () -> trackName.equals(devTrack.name().get()),
+                    30L,
+                    () -> later(p, 180L, () -> collectDeviceParams(p, trackIdx, infos, 0)),
+                    () -> p.complete(504, err("timeout", "timed out selecting track for device parameters")));
+        }, 30000L);
+        respond(ex, r.status, r.body);
+    }
+
+    private static final class ResolvedDevice {
+        int index = -1;
+        Device device;
+        int status = 200;
+        String errorCode = null;
+        String errorMessage = null;
+    }
+
+    private ResolvedDevice resolveDeviceInTrack(int trackIdx, boolean hasIndex, int idx, String name) {
+        ResolvedDevice r = new ResolvedDevice();
+        DeviceBank db = trackDeviceBanks[trackIdx];
+        if (db == null) {
+            r.status = 409;
+            r.errorCode = "precondition_failed";
+            r.errorMessage = "track has no device bank";
+            return r;
+        }
+        if (hasIndex) {
+            if (idx < 0 || idx >= db.getSizeOfBank()) {
+                r.status = 404;
+                r.errorCode = "device_not_found";
+                r.errorMessage = "deviceIndex out of range: " + idx;
+                return r;
+            }
+            Device d = (Device) db.getItemAt(idx);
+            try {
+                if (!d.exists().get()) {
+                    r.status = 404;
+                    r.errorCode = "device_not_found";
+                    r.errorMessage = "no device at index " + idx;
+                    return r;
+                }
+            } catch (Throwable t) {
+                r.status = 404;
+                r.errorCode = "device_not_found";
+                r.errorMessage = "no device at index " + idx;
+                return r;
+            }
+            r.index = idx;
+            r.device = d;
+            return r;
+        }
+        if (name != null && !name.trim().isEmpty()) {
+            String wanted = name.trim();
+            List<Integer> exact = new ArrayList<>();
+            List<Integer> partial = new ArrayList<>();
+            int n = db.getSizeOfBank();
+            for (int i = 0; i < n; i++) {
+                Device d = (Device) db.getItemAt(i);
+                try {
+                    if (!d.exists().get()) continue;
+                } catch (Throwable ignored) {
+                    continue;
+                }
+                String dn = safeDevName(d);
+                if (dn.equalsIgnoreCase(wanted)) {
+                    exact.add(i);
+                } else if (!dn.isEmpty() && dn.toLowerCase().contains(wanted.toLowerCase())) {
+                    partial.add(i);
+                }
+            }
+            List<Integer> hits = !exact.isEmpty() ? exact : partial;
+            if (hits.isEmpty()) {
+                r.status = 404;
+                r.errorCode = "device_not_found";
+                r.errorMessage = "no device named '" + name + "'";
+                return r;
+            }
+            if (hits.size() > 1) {
+                r.status = 400;
+                r.errorCode = "ambiguous_device";
+                r.errorMessage = "device name '" + name + "' is ambiguous";
+                return r;
+            }
+            int di = hits.get(0);
+            r.index = di;
+            r.device = (Device) db.getItemAt(di);
+            return r;
+        }
+        return r;
+    }
+
+    private int findDeviceIndexByName(int trackIdx, String name) {
+        DeviceBank db = trackDeviceBanks[trackIdx];
+        if (db == null || name == null || name.isEmpty()) return -1;
+        for (int i = 0; i < db.getSizeOfBank(); i++) {
+            Device d = (Device) db.getItemAt(i);
+            try {
+                if (d.exists().get() && name.equals(safeDevName(d))) return i;
+            } catch (Throwable ignored) {
+                // continue
+            }
+        }
+        return -1;
+    }
+
+    private void applyDeviceParam(Pending p, int trackIdx, String trackName, int deviceIdx, Device device,
+                                  double value, boolean hasExpected, double expected,
+                                  boolean hasParamIndex, int paramIndexVal, String paramNameVal,
+                                  boolean hasPageIndex, int pageIndexVal) {
+        try {
+            if (hasPageIndex) {
+                int pageCount = 1;
+                try {
+                    pageCount = devRemoteControls.pageCount().get();
+                } catch (Throwable ignored) {
+                    // best effort
+                }
+                if (pageIndexVal < 0 || pageIndexVal >= pageCount) {
+                    p.complete(404, err("page_not_found", "pageIndex must be 0.." + (pageCount - 1)));
+                    return;
+                }
+                int currentPage = -1;
+                try {
+                    currentPage = devRemoteControls.selectedPageIndex().get();
+                } catch (Throwable ignored) {
+                    // best effort
+                }
+                if (currentPage != pageIndexVal) {
+                    devRemoteControls.selectedPageIndex().set(pageIndexVal);
+                }
+            }
+            later(p, hasPageIndex ? 220L : 80L, () -> {
+                try {
+                    List<ParamInfo> params = readRemoteParameters();
+                    int paramIdx = -1;
+                    if (hasParamIndex) {
+                        int count = devRemoteControls.getParameterCount();
+                        if (paramIndexVal < 0 || paramIndexVal >= count) {
+                            p.complete(404, err("param_not_found", "paramIndex must be 0.." + (count - 1)));
+                            return;
+                        }
+                        boolean exists = false;
+                        try {
+                            exists = devRemoteControls.getParameter(paramIndexVal).exists().get();
+                        } catch (Throwable ignored) {
+                            // treat as absent
+                        }
+                        if (!exists) {
+                            p.complete(404, err("param_not_found", "no parameter at index " + paramIndexVal));
+                            return;
+                        }
+                        paramIdx = paramIndexVal;
+                    } else {
+                        String wanted = paramNameVal.trim();
+                        List<Integer> exact = new ArrayList<>();
+                        List<Integer> partial = new ArrayList<>();
+                        for (ParamInfo pi : params) {
+                            String pn = pi.name == null ? "" : pi.name;
+                            if (pn.equalsIgnoreCase(wanted)) {
+                                exact.add(pi.index);
+                            } else if (!pn.isEmpty() && pn.toLowerCase().contains(wanted.toLowerCase())) {
+                                partial.add(pi.index);
+                            }
+                        }
+                        List<Integer> hits = !exact.isEmpty() ? exact : partial;
+                        if (hits.isEmpty()) {
+                            p.complete(404, err("param_not_found", "no parameter named '" + paramNameVal + "' on the active remote-control page"));
+                            return;
+                        }
+                        if (hits.size() > 1) {
+                            p.complete(400, err("ambiguous_param", "parameter name '" + paramNameVal + "' is ambiguous"));
+                            return;
+                        }
+                        paramIdx = hits.get(0);
+                    }
+                    RemoteControl rc = devRemoteControls.getParameter(paramIdx);
+                    double current = 0.0;
+                    try {
+                        current = rc.value().get();
+                    } catch (Throwable ignored) {
+                        // best effort
+                    }
+                    if (hasExpected && Math.abs(current - expected) > 1e-4) {
+                        p.complete(409, err("precondition_failed",
+                                "expected_current " + expected + " does not match observed " + current));
+                        return;
+                    }
+                    rc.value().setImmediately(value);
+                    final int idxFinal = paramIdx;
+                    later(p, 180L, () -> {
+                        try {
+                            RemoteControl r2 = devRemoteControls.getParameter(idxFinal);
+                            double observed = value;
+                            boolean observedOk = false;
+                            try {
+                                observed = r2.value().get();
+                                observedOk = true;
+                            } catch (Throwable ignored) {
+                                // unknown
+                            }
+                            String displayed = "";
+                            try {
+                                String d = r2.displayedValue().get();
+                                displayed = d == null ? "" : d;
+                            } catch (Throwable ignored) {
+                                // best effort
+                            }
+                            String pname = "";
+                            try {
+                                String n = r2.name().get();
+                                pname = n == null ? "" : n;
+                            } catch (Throwable ignored) {
+                                // best effort
+                            }
+                            int pageIdx = -1;
+                            try {
+                                pageIdx = devRemoteControls.selectedPageIndex().get();
+                            } catch (Throwable ignored) {
+                                // best effort
+                            }
+                            boolean verified = observedOk && Math.abs(observed - value) <= 1e-3;
+                            StringBuilder sb = new StringBuilder();
+                            sb.append("{\"ok\":true");
+                            sb.append(",\"trackIndex\":").append(trackIdx);
+                            sb.append(",\"trackName\":").append(Json.quote(trackName == null ? "" : trackName));
+                            sb.append(",\"deviceIndex\":").append(deviceIdx);
+                            sb.append(",\"deviceName\":").append(Json.quote(safeDevName(device)));
+                            sb.append(",\"paramIndex\":").append(idxFinal);
+                            sb.append(",\"paramName\":").append(Json.quote(pname));
+                            sb.append(",\"pageIndex\":").append(pageIdx);
+                            sb.append(",\"value\":").append(fmt(observed));
+                            sb.append(",\"displayed\":").append(Json.quote(displayed));
+                            sb.append(",\"verified\":").append(verified);
+                            sb.append('}');
+                            p.complete(sb.toString());
+                        } catch (Throwable t) {
+                            p.fail(t);
+                        }
+                    });
+                } catch (Throwable t) {
+                    p.fail(t);
+                }
+            });
+        } catch (Throwable t) {
+            p.fail(t);
+        }
+    }
+
+    private void handleDeviceParam(HttpExchange ex) throws Exception {
+        if (!requireMethod(ex, "POST")) return;
+        Map<String, Object> req = Params.requestMap(ex);
+        final boolean hasValue = has(req, "value");
+        final double value = hasValue ? dbl(req, "value", Double.NaN) : Double.NaN;
+        if (!hasValue || !Double.isFinite(value) || value < 0.0 || value > 1.0) {
+            respond(ex, 400, err("bad_request", "value must be a normalized number 0..1"));
+            return;
+        }
+        final boolean hasExpected = has(req, "expectedCurrent");
+        final double expected = hasExpected ? dbl(req, "expectedCurrent", Double.NaN) : Double.NaN;
+        if (hasExpected && (!Double.isFinite(expected) || expected < 0.0 || expected > 1.0)) {
+            respond(ex, 400, err("bad_request", "expectedCurrent must be a normalized number 0..1"));
+            return;
+        }
+        final boolean hasDeviceIndex = has(req, "deviceIndex");
+        final int deviceIndexVal = hasDeviceIndex ? integer(req, "deviceIndex", -1) : -1;
+        if (hasDeviceIndex && deviceIndexVal < 0) {
+            respond(ex, 400, err("bad_request", "deviceIndex must be >= 0"));
+            return;
+        }
+        final String deviceNameVal = str(req, "deviceName", "");
+        final boolean hasParamIndex = has(req, "paramIndex");
+        final int paramIndexVal = hasParamIndex ? integer(req, "paramIndex", -1) : -1;
+        if (hasParamIndex && paramIndexVal < 0) {
+            respond(ex, 400, err("bad_request", "paramIndex must be >= 0"));
+            return;
+        }
+        final String paramNameVal = str(req, "paramName", "");
+        if (!hasParamIndex && (paramNameVal == null || paramNameVal.trim().isEmpty())) {
+            respond(ex, 400, err("bad_request", "paramIndex or paramName is required"));
+            return;
+        }
+        final boolean hasPageIndex = has(req, "pageIndex");
+        final int pageIndexVal = hasPageIndex ? integer(req, "pageIndex", -1) : -1;
+        if (hasPageIndex && pageIndexVal < 0) {
+            respond(ex, 400, err("bad_request", "pageIndex must be >= 0"));
+            return;
+        }
+        Resp r = callOnBitwig(p -> {
+            ResolvedTrack rt = resolveTrackOrSelected(req);
+            if (rt.index < 0) {
+                p.complete(rt.status, err(rt.errorCode, rt.errorMessage));
+                return;
+            }
+            final int trackIdx = rt.index;
+            final ResolvedDevice rd = resolveDeviceInTrack(trackIdx, hasDeviceIndex, deviceIndexVal, deviceNameVal);
+            if (rd.status >= 400) {
+                p.complete(rd.status, err(rd.errorCode, rd.errorMessage));
+                return;
+            }
+            Track target = (Track) trackBank.getItemAt(trackIdx);
+            final String trackName;
+            try {
+                String tn = target.name().get();
+                trackName = tn == null ? "" : tn;
+            } catch (Throwable t) {
+                p.fail(t);
+                return;
+            }
+            devTrack.selectChannel(target);
+            long deadline = System.currentTimeMillis() + FOCUS_PHASE_MS;
+            poll(p, deadline,
+                    () -> trackName.equals(devTrack.name().get()),
+                    30L,
+                    () -> later(p, 180L, () -> {
+                        try {
+                            int resolvedDeviceIdx = rd.index;
+                            Device resolvedDevice = rd.device;
+                            if (resolvedDeviceIdx < 0) {
+                                if (!devDevice.exists().get()) {
+                                    p.complete(409, err("precondition_failed", "no selected device on track '" + trackName + "'"));
+                                    return;
+                                }
+                                resolvedDeviceIdx = findDeviceIndexByName(trackIdx, safeDevName(devDevice));
+                                if (resolvedDeviceIdx < 0) {
+                                    p.complete(409, err("precondition_failed", "no selected device on track '" + trackName + "'"));
+                                    return;
+                                }
+                                resolvedDevice = (Device) trackDeviceBanks[trackIdx].getItemAt(resolvedDeviceIdx);
+                                if (resolvedDevice == null || !resolvedDevice.exists().get()) {
+                                    p.complete(409, err("precondition_failed", "no selected device on track '" + trackName + "'"));
+                                    return;
+                                }
+                            }
+                            final int finalDeviceIdx = resolvedDeviceIdx;
+                            final Device finalDevice = resolvedDevice;
+                            devDevice.selectDevice(finalDevice);
+                            long d2 = System.currentTimeMillis() + FOCUS_PHASE_MS;
+                            poll(p, d2,
+                                    () -> {
+                                        if (!devDevice.exists().get()) return false;
+                                        return safeDevName(finalDevice).equals(safeDevName(devDevice));
+                                    },
+                                    30L,
+                                    () -> later(p, 160L, () -> applyDeviceParam(
+                                            p, trackIdx, trackName, finalDeviceIdx, finalDevice,
+                                            value, hasExpected, expected,
+                                            hasParamIndex, paramIndexVal, paramNameVal,
+                                            hasPageIndex, pageIndexVal)),
+                                    () -> p.complete(504, err("timeout", "timed out focusing device for parameter set")));
+                        } catch (Throwable t) {
+                            p.fail(t);
+                        }
+                    }),
+                    () -> p.complete(504, err("timeout", "timed out selecting track for parameter set")));
+        }, 25000L);
+        respond(ex, r.status, r.body);
+    }
+
+    // ------------------------------------------------------------------
+    // GET / POST /v1/clip/grid
+    // ------------------------------------------------------------------
+
+    private void handleGrid(HttpExchange ex) throws Exception {
+        String method = ex.getRequestMethod();
+        if ("GET".equalsIgnoreCase(method)) {
+            handleGridGet(ex);
+        } else if ("POST".equalsIgnoreCase(method)) {
+            handleGridPost(ex);
+        } else {
+            respond(ex, 405, err("method_not_allowed", "method " + method + " not allowed"));
+        }
+    }
+
+    private void handleGridGet(HttpExchange ex) throws Exception {
+        Map<String, Object> req = Params.requestMap(ex);
+        final int slotIndex = integer(req, "slot", -1);
+        if (slotIndex < 0) {
+            respond(ex, 400, err("bad_request", "slot is required"));
+            return;
+        }
+        final double stepSize = dbl(req, "stepSize", DEFAULT_STEP_SIZE);
+        if (!(stepSize > 0.0) || !Double.isFinite(stepSize)) {
+            respond(ex, 400, err("bad_request", "stepSize must be > 0"));
+            return;
+        }
+        final int stepsParam = integer(req, "steps", -1);
+        int kMin = integer(req, "keyMin", 0);
+        int kMax = integer(req, "keyMax", CLIP_GRID_HEIGHT - 1);
+        if (kMin < 0) kMin = 0;
+        if (kMax > CLIP_GRID_HEIGHT - 1) kMax = CLIP_GRID_HEIGHT - 1;
+        if (kMax < kMin) {
+            respond(ex, 400, err("bad_request", "keyMax must be >= keyMin"));
+            return;
+        }
+        final int keyMin = kMin;
+        final int keyMax = kMax;
+        final int channel = integer(req, "channel", 0);
+        if (channel < 0 || channel > 15) {
+            respond(ex, 400, err("bad_request", "channel must be 0..15"));
+            return;
+        }
+
+        Resp r = callOnBitwig(p -> {
+            int trackIdx = resolveTrackIndex(req);
+            if (trackIdx < 0) {
+                p.complete(404, err("track_not_found", "trackName or trackIndex not found"));
+                return;
+            }
+            withClip(trackIdx, slotIndex, false, 0, p, (trackName, slot, clipExisted) -> {
+                if (!clipExisted) {
+                    StringBuilder sb = new StringBuilder();
+                    sb.append("{\"ok\":true,\"trackIndex\":").append(trackIdx);
+                    sb.append(",\"trackName\":").append(Json.quote(trackName));
+                    sb.append(",\"slot\":").append(slotIndex);
+                    sb.append(",\"exists\":false,\"name\":\"\",\"noteCount\":0,\"notes\":[]}");
+                    p.complete(sb.toString());
+                    return;
+                }
+                cursorClip.setStepSize(stepSize);
+                cursorClip.scrollToKey(0);
+                cursorClip.scrollToStep(0);
+                later(p, 120L, () -> {
+                    try {
+                        double loopStart = cursorClip.getLoopStart().get();
+                        double loopLength = cursorClip.getLoopLength().get();
+                        double playStart = cursorClip.getPlayStart().get();
+                        double playStop = cursorClip.getPlayStop().get();
+                        boolean loopEnabled = cursorClip.isLoopEnabled().get();
+                        int scanSteps = stepsParam > 0
+                                ? stepsParam
+                                : (loopLength > 0.0 ? (int) Math.round(loopLength / stepSize) : 16);
+                        if (scanSteps <= 0) scanSteps = 16;
+                        if (scanSteps > MAX_SCAN_STEPS) scanSteps = MAX_SCAN_STEPS;
+
+                        List<String> notes = new ArrayList<>();
+                        int xEnd = Math.min(scanSteps, CLIP_GRID_WIDTH);
+                        for (int x = 0; x < xEnd; x++) {
+                            for (int y = keyMin; y <= keyMax; y++) {
+                                NoteStep s = cursorClip.getStep(channel, x, y);
+                                if (s == null) continue;
+                                if (s.state() == null || !"NoteOn".equals(s.state().name())) continue;
+                                StringBuilder nb = new StringBuilder();
+                                nb.append("{\"x\":").append(x)
+                                        .append(",\"y\":").append(y)
+                                        .append(",\"velocity\":").append(fmt(s.velocity()))
+                                        .append(",\"duration\":").append(fmt(s.duration()));
+                                if (s.isChanceEnabled()) {
+                                    nb.append(",\"chance\":").append(fmt(s.chance()));
+                                } else {
+                                    nb.append(",\"chance\":null");
+                                }
+                                if (s.isRepeatEnabled()) {
+                                    nb.append(",\"repeat\":").append(s.repeatCount());
+                                } else {
+                                    nb.append(",\"repeat\":null");
+                                }
+                                if (s.isRecurrenceEnabled()) {
+                                    nb.append(",\"recurrence\":{\"length\":").append(s.recurrenceLength())
+                                            .append(",\"mask\":").append(s.recurrenceMask()).append('}');
+                                } else {
+                                    nb.append(",\"recurrence\":null");
+                                }
+                                if (s.isOccurrenceEnabled()) {
+                                    nb.append(",\"occurrence\":").append(Json.quote(String.valueOf(s.occurrence())));
+                                } else {
+                                    nb.append(",\"occurrence\":null");
+                                }
+                                nb.append(",\"muted\":").append(s.isMuted()).append('}');
+                                notes.add(nb.toString());
+                            }
+                        }
+                        StringBuilder sb = new StringBuilder();
+                        sb.append("{\"ok\":true");
+                        sb.append(",\"trackIndex\":").append(trackIdx);
+                        sb.append(",\"trackName\":").append(Json.quote(trackName));
+                        sb.append(",\"slot\":").append(slotIndex);
+                        sb.append(",\"exists\":true");
+                        sb.append(",\"name\":").append(Json.quote(safeSlotName(slot)));
+                        sb.append(",\"loopStart\":").append(fmt(loopStart));
+                        sb.append(",\"loopLength\":").append(fmt(loopLength));
+                        sb.append(",\"playStart\":").append(fmt(playStart));
+                        sb.append(",\"playStop\":").append(fmt(playStop));
+                        sb.append(",\"loopEnabled\":").append(loopEnabled);
+                        sb.append(",\"stepSize\":").append(fmt(stepSize));
+                        sb.append(",\"keyMin\":").append(keyMin);
+                        sb.append(",\"keyMax\":").append(keyMax);
+                        sb.append(",\"noteCount\":").append(notes.size());
+                        sb.append(",\"notes\":[").append(String.join(",", notes)).append("]}");
+                        p.complete(sb.toString());
+                    } catch (Throwable t) {
+                        p.fail(t);
+                    }
+                });
+            });
+        }, 20000L);
+        respond(ex, r.status, r.body);
+    }
+
+    private static final class GridNoteSpec {
+        int x;
+        int y;
+        int channel;
+        double velocity;
+        double duration;
+        boolean hasChance;
+        double chance;
+        boolean hasRepeat;
+        int repeatCount;
+        boolean hasRecurrence;
+        int recurrenceLength;
+        int recurrenceMask;
+        String occurrence;
+        boolean muted;
+    }
+
+    private static List<GridNoteSpec> parseGridNotes(List<Object> list, double stepSize) {
+        List<GridNoteSpec> specs = new ArrayList<>();
+        int idx = 0;
+        for (Object o : list) {
+            Map<String, Object> nm = MiniJson.asObject(o);
+            GridNoteSpec s = new GridNoteSpec();
+            if (!has(nm, "x") && !has(nm, "step")) {
+                throw new IllegalArgumentException("notes[" + idx + "].x is required");
+            }
+            s.x = has(nm, "x") ? integer(nm, "x", 0) : integer(nm, "step", 0);
+            if (s.x < 0 || s.x >= CLIP_GRID_WIDTH) {
+                throw new IllegalArgumentException("notes[" + idx + "].x out of range");
+            }
+            if (!has(nm, "y") && !has(nm, "key")) {
+                throw new IllegalArgumentException("notes[" + idx + "].y (or key) is required");
+            }
+            s.y = has(nm, "y") ? integer(nm, "y", 0) : integer(nm, "key", 0);
+            if (s.y < 0 || s.y >= CLIP_GRID_HEIGHT) {
+                throw new IllegalArgumentException("notes[" + idx + "].y out of range 0..127");
+            }
+            s.channel = integer(nm, "channel", 0);
+            if (s.channel < 0 || s.channel > 15) {
+                throw new IllegalArgumentException("notes[" + idx + "].channel must be 0..15");
+            }
+            double v = dbl(nm, "velocity", 0.8);
+            if (v > 1.0 && v <= 127.0) v = v / 127.0;
+            s.velocity = clamp01(v);
+            s.duration = dbl(nm, "duration", 0.25);
+            if (!(s.duration > 0.0)) s.duration = stepSize;
+            if (has(nm, "chance")) {
+                s.hasChance = true;
+                s.chance = clamp01(dbl(nm, "chance", 1.0));
+            }
+            if (has(nm, "repeatCount") || has(nm, "repeat")) {
+                s.hasRepeat = true;
+                s.repeatCount = has(nm, "repeatCount") ? integer(nm, "repeatCount", 0) : integer(nm, "repeat", 0);
+                if (s.repeatCount < 0) throw new IllegalArgumentException("notes[" + idx + "].repeat must be >= 0");
+            }
+            if (has(nm, "recurrenceLength") || has(nm, "recurrenceMask")) {
+                s.hasRecurrence = true;
+                s.recurrenceLength = integer(nm, "recurrenceLength", 1);
+                s.recurrenceMask = integer(nm, "recurrenceMask", 1);
+                if (s.recurrenceLength < 1) throw new IllegalArgumentException("recurrenceLength must be >= 1");
+            }
+            if (has(nm, "occurrence")) {
+                String occ = str(nm, "occurrence", "ALWAYS").toUpperCase();
+                try {
+                    NoteOccurrence.valueOf(occ);
+                } catch (IllegalArgumentException e) {
+                    throw new IllegalArgumentException("invalid occurrence: " + occ);
+                }
+                s.occurrence = occ;
+            }
+            s.muted = bool(nm, "muted", false);
+            specs.add(s);
+            idx++;
+        }
+        return specs;
+    }
+
+    private void handleGridPost(HttpExchange ex) throws Exception {
+        Map<String, Object> req = Params.requestMap(ex);
+        final int slotIndex = integer(req, "slot", -1);
+        if (slotIndex < 0) {
+            respond(ex, 400, err("bad_request", "slot is required"));
+            return;
+        }
+        final double stepSize = dbl(req, "stepSize", DEFAULT_STEP_SIZE);
+        if (!(stepSize > 0.0) || !Double.isFinite(stepSize)) {
+            respond(ex, 400, err("bad_request", "stepSize must be > 0"));
+            return;
+        }
+        final boolean overwrite = bool(req, "overwrite", false);
+        final String mode = str(req, "mode", "replace").toLowerCase();
+        final String clipName = str(req, "name", "");
+        if (!mode.equals("replace") && !mode.equals("merge")) {
+            respond(ex, 400, err("bad_request", "mode must be replace or merge"));
+            return;
+        }
+        Object notesObj = req.get("notes");
+        if (!(notesObj instanceof List<?>)) {
+            respond(ex, 400, err("bad_request", "notes array is required"));
+            return;
+        }
+        final List<GridNoteSpec> specs;
+        try {
+            specs = parseGridNotes(MiniJson.asList(notesObj), stepSize);
+        } catch (IllegalArgumentException e) {
+            respond(ex, 400, err("bad_request", e.getMessage()));
+            return;
+        }
+        int lb = integer(req, "lengthBeats", -1);
+        if (lb <= 0) {
+            double maxEnd = 0.0;
+            for (GridNoteSpec s : specs) {
+                maxEnd = Math.max(maxEnd, s.x * stepSize + s.duration);
+            }
+            lb = Math.max(4, (int) Math.ceil(maxEnd));
+        }
+        final int lengthBeats = lb;
+
+        Resp r = callOnBitwig(p -> {
+            int trackIdx = resolveTrackIndex(req);
+            if (trackIdx < 0) {
+                p.complete(404, err("track_not_found", "trackName or trackIndex not found"));
+                return;
+            }
+            withClip(trackIdx, slotIndex, true, lengthBeats, p, (trackName, slot, clipExisted) -> {
+                if (clipExisted && !overwrite) {
+                    p.complete(409, err("slot_occupied", "slot already has a clip; set overwrite=true to replace"));
+                    return;
+                }
+                cursorClip.setStepSize(stepSize);
+                cursorClip.scrollToKey(0);
+                cursorClip.scrollToStep(0);
+                if (clipName != null && !clipName.isEmpty()) {
+                    cursorClip.setName(clipName);
+                }
+                if ("replace".equals(mode)) {
+                    cursorClip.clearSteps();
+                }
+                for (GridNoteSpec s : specs) {
+                    int velInt = (int) Math.max(1, Math.min(127, Math.round(s.velocity * 127.0)));
+                    cursorClip.setStep(s.channel, s.x, s.y, velInt, s.duration);
+                }
+                List<int[]> expected = new ArrayList<>();
+                for (GridNoteSpec s : specs) {
+                    expected.add(new int[] {s.channel, s.x, s.y});
+                }
+                later(p, 150L, () -> {
+                    long deadline = System.currentTimeMillis() + 2000L;
+                    poll(p, deadline,
+                            () -> {
+                                for (int[] cell : expected) {
+                                    NoteStep ns = cursorClip.getStep(cell[0], cell[1], cell[2]);
+                                    if (ns == null || ns.state() == null || "Empty".equals(ns.state().name())) {
+                                        return false;
+                                    }
+                                }
+                                return true;
+                            },
+                            50L,
+                            () -> {
+                                try {
+                                    for (GridNoteSpec s : specs) {
+                                        boolean anyExtra = s.hasChance || s.hasRepeat || s.hasRecurrence
+                                                || s.occurrence != null || s.muted;
+                                        if (!anyExtra) continue;
+                                        NoteStep ns = cursorClip.getStep(s.channel, s.x, s.y);
+                                        if (ns == null) continue;
+                                        if (s.hasChance) {
+                                            ns.setChance(s.chance);
+                                            ns.setIsChanceEnabled(true);
+                                        }
+                                        if (s.hasRepeat) {
+                                            ns.setIsRepeatEnabled(true);
+                                            ns.setRepeatCount(s.repeatCount);
+                                        }
+                                        if (s.hasRecurrence) {
+                                            ns.setRecurrence(s.recurrenceLength, s.recurrenceMask);
+                                            ns.setIsRecurrenceEnabled(true);
+                                        }
+                                        if (s.occurrence != null) {
+                                            ns.setOccurrence(NoteOccurrence.valueOf(s.occurrence));
+                                            ns.setIsOccurrenceEnabled(true);
+                                        }
+                                        if (s.muted) ns.setIsMuted(true);
+                                    }
+                                    later(p, 120L, () -> {
+                                        try {
+                                            StringBuilder sb = new StringBuilder();
+                                            sb.append("{\"ok\":true");
+                                            sb.append(",\"trackIndex\":").append(trackIdx);
+                                            sb.append(",\"trackName\":").append(Json.quote(trackName));
+                                            sb.append(",\"slot\":").append(slotIndex);
+                                            sb.append(",\"mode\":").append(Json.quote(mode));
+                                            sb.append(",\"overwritten\":").append(clipExisted);
+                                            sb.append(",\"stepSize\":").append(fmt(stepSize));
+                                            sb.append(",\"notesWritten\":").append(specs.size());
+                                            sb.append(",\"writeVerified\":true");
+                                            sb.append(",\"clip\":").append(clipMetaJson(slot));
+                                            sb.append('}');
+                                            p.complete(sb.toString());
+                                        } catch (Throwable t) {
+                                            p.fail(t);
+                                        }
+                                    });
+                                } catch (Throwable t) {
+                                    p.fail(t);
+                                }
+                            },
+                            () -> p.complete(504, err("timeout", "timed out verifying step grid write")));
+                });
+            });
+        }, 15000L);
+        respond(ex, r.status, r.body);
+    }
+
+    // ------------------------------------------------------------------
+    // POST /v1/clip/import
+    // ------------------------------------------------------------------
+
+    private String importResponse(int trackIdx, String trackName, int slotIndex, ClipLauncherSlot slot,
+                                  boolean existedBefore, boolean settled) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("{\"ok\":true");
+        sb.append(",\"trackIndex\":").append(trackIdx);
+        sb.append(",\"trackName\":").append(Json.quote(trackName));
+        sb.append(",\"slot\":").append(slotIndex);
+        sb.append(",\"existedBefore\":").append(existedBefore);
+        sb.append(",\"exists\":").append(slot.hasContent().get());
+        sb.append(",\"name\":").append(Json.quote(safeSlotName(slot)));
+        sb.append(",\"loopLength\":").append(fmt(cursorClip.getLoopLength().get()));
+        sb.append(",\"playStop\":").append(fmt(cursorClip.getPlayStop().get()));
+        sb.append(",\"settled\":").append(settled);
+        sb.append('}');
+        return sb.toString();
+    }
+
+    private void handleImport(HttpExchange ex) throws Exception {
+        if (!requireMethod(ex, "POST")) return;
+        Map<String, Object> req = Params.requestMap(ex);
+        final int slotIndex = integer(req, "slot", -1);
+        if (slotIndex < 0) {
+            respond(ex, 400, err("bad_request", "slot is required"));
+            return;
+        }
+        final String path = str(req, "path", "");
+        if (path.isEmpty()) {
+            respond(ex, 400, err("bad_request", "path is required"));
+            return;
+        }
+        File file = new File(path);
+        if (!file.isFile()) {
+            respond(ex, 400, err("file_not_found", "file not found: " + path));
+            return;
+        }
+        String lower = file.getName().toLowerCase();
+        if (!(lower.endsWith(".bwmcp") || lower.endsWith(".mid") || lower.endsWith(".wav")
+                || lower.endsWith(".mp3"))) {
+            respond(ex, 400, err("unsupported_file_type", "supported extensions: .bwmcp, .mid, .wav, .mp3"));
+            return;
+        }
+        final String absPath = file.getAbsolutePath();
+        final boolean overwrite = bool(req, "overwrite", false);
+
+        Resp r = callOnBitwig(p -> {
+            try {
+                int trackIdx = resolveTrackIndex(req);
+                if (trackIdx < 0) {
+                    p.complete(404, err("track_not_found", "trackName or trackIndex not found"));
+                    return;
+                }
+                Track target = (Track) trackBank.getItemAt(trackIdx);
+                ClipLauncherSlotBank slots = target.clipLauncherSlotBank();
+                if (slotIndex >= slots.getSizeOfBank()) {
+                    p.complete(400, err("invalid_slot", "slot must be 0.." + (slots.getSizeOfBank() - 1)));
+                    return;
+                }
+                ClipLauncherSlot slot = (ClipLauncherSlot) slots.getItemAt(slotIndex);
+                String trackName = target.name().get();
+                boolean existed = slot.hasContent().get();
+                if (existed && !overwrite) {
+                    p.complete(409, err("slot_occupied", "slot already has a clip; set overwrite=true to replace"));
+                    return;
+                }
+                if (!existed) {
+                    slot.replaceInsertionPoint().insertFile(absPath);
+                    long deadline = System.currentTimeMillis() + 5000L;
+                    poll(p, deadline,
+                            () -> slot.hasContent().get(),
+                            50L,
+                            () -> selectAndFocus(target, slot, trackName, p, () -> later(p, 150L,
+                                    () -> p.complete(importResponse(trackIdx, trackName, slotIndex, slot, false, true)))),
+                            () -> p.complete(504, err("timeout", "timed out waiting for imported clip content")));
+                } else {
+                    // Replace: focus current clip, capture metadata, insert, poll for observable change.
+                    selectAndFocus(target, slot, trackName, p, () -> {
+                        try {
+                            final String preName = safeSlotName(slot);
+                            final double preLoop = cursorClip.getLoopLength().get();
+                            final double preStop = cursorClip.getPlayStop().get();
+                            slot.replaceInsertionPoint().insertFile(absPath);
+                            long deadline = System.currentTimeMillis() + 2500L;
+                            poll(p, deadline,
+                                    () -> {
+                                        String n = safeSlotName(slot);
+                                        double l = cursorClip.getLoopLength().get();
+                                        double s = cursorClip.getPlayStop().get();
+                                        return !n.equals(preName)
+                                                || Math.abs(l - preLoop) > 1e-6
+                                                || Math.abs(s - preStop) > 1e-6;
+                                    },
+                                    60L,
+                                    () -> later(p, 150L, () -> p.complete(importResponse(trackIdx, trackName, slotIndex, slot, true, true))),
+                                    () -> p.complete(504, err("timeout", "timed out waiting for clip replacement to settle")));
+                        } catch (Throwable t) {
+                            p.fail(t);
+                        }
+                    });
+                }
+            } catch (Throwable t) {
+                p.fail(t);
+            }
+        }, 20000L);
+        respond(ex, r.status, r.body);
+    }
+
+    // ------------------------------------------------------------------
+    // DELETE /v1/clip
+    // ------------------------------------------------------------------
+
+    private void handleClipDelete(HttpExchange ex) throws Exception {
+        if (!requireMethod(ex, "DELETE")) return;
+        Map<String, Object> req = Params.requestMap(ex);
+        final int slotIndex = integer(req, "slot", -1);
+        if (slotIndex < 0) {
+            respond(ex, 400, err("bad_request", "slot is required"));
+            return;
+        }
+        Resp r = callOnBitwig(p -> {
+            try {
+                int trackIdx = resolveTrackIndex(req);
+                if (trackIdx < 0) {
+                    p.complete(404, err("track_not_found", "trackName or trackIndex not found"));
+                    return;
+                }
+                Track target = (Track) trackBank.getItemAt(trackIdx);
+                ClipLauncherSlotBank slots = target.clipLauncherSlotBank();
+                if (slotIndex >= slots.getSizeOfBank()) {
+                    p.complete(400, err("invalid_slot", "slot must be 0.." + (slots.getSizeOfBank() - 1)));
+                    return;
+                }
+                ClipLauncherSlot slot = (ClipLauncherSlot) slots.getItemAt(slotIndex);
+                String trackName = target.name().get();
+                boolean before = slot.hasContent().get();
+                if (before) slot.deleteObject();
+                long deadline = System.currentTimeMillis() + 2000L;
+                poll(p, deadline,
+                        () -> !slot.hasContent().get(),
+                        50L,
+                        () -> p.complete("{\"ok\":true,\"trackIndex\":" + trackIdx
+                                + ",\"trackName\":" + Json.quote(trackName)
+                                + ",\"slot\":" + slotIndex
+                                + ",\"existedBefore\":" + before
+                                + ",\"deleted\":" + before + "}"),
+                        () -> p.complete(504, err("timeout", "timed out waiting for slot content to disappear")));
+            } catch (Throwable t) {
+                p.fail(t);
+            }
+        }, 8000L);
+        respond(ex, r.status, r.body);
+    }
+
+    // ------------------------------------------------------------------
+    // POST /v1/transport
+    // ------------------------------------------------------------------
+
+    private void handleTransport(HttpExchange ex) throws Exception {
+        if (!requireMethod(ex, "POST")) return;
+        Map<String, Object> req = Params.requestMap(ex);
+        final String action = str(req, "action", "");
+        if (action.isEmpty()) {
+            respond(ex, 400, err("bad_request", "action is required"));
+            return;
+        }
+        final String act = action.toLowerCase().replace("_", "");
+        final double tempoBpm = dbl(req, "tempo", -1.0);
+        final double positionBeats = has(req, "beats")
+                ? dbl(req, "beats", -1.0)
+                : dbl(req, "positionBeats", -1.0);
+        final boolean hasEnabled = has(req, "enabled") || has(req, "value");
+        final boolean enabled = has(req, "enabled") ? bool(req, "enabled", false) : bool(req, "value", false);
+        final int slotParam = integer(req, "slot", -1);
+        final boolean hasTrackRef = has(req, "trackName") || has(req, "trackIndex") || has(req, "track");
+        final boolean isSetPosition = act.equals("setposition") || act.equals("setpositionbeats");
+        final boolean isArrangerRecord = act.equals("arrangerrecord") || act.equals("setarrangerrecord");
+        final boolean isReturnToArrangement = act.equals("returntoarrangement");
+        final boolean isLaunchClip = act.equals("launchclip");
+
+        if (act.equals("settempo") && (tempoBpm < 20.0 || tempoBpm > 999.0)) {
+            respond(ex, 400, err("bad_request", "tempo must be between 20 and 999"));
+            return;
+        }
+        if (isSetPosition && (!(positionBeats >= 0.0) || !Double.isFinite(positionBeats))) {
+            respond(ex, 400, err("bad_request", "beats must be a finite number >= 0"));
+            return;
+        }
+        if (isArrangerRecord && !hasEnabled) {
+            respond(ex, 400, err("bad_request", "enabled (boolean) is required for arrangerRecord"));
+            return;
+        }
+        if (isLaunchClip && slotParam < 0) {
+            respond(ex, 400, err("bad_request", "slot >= 0 is required for launchClip"));
+            return;
+        }
+        Resp r = callOnBitwig(p -> {
+            try {
+                int resolvedTrack = -1;
+                String resolvedTrackName = "";
+                ClipLauncherSlot launchSlot = null;
+                if (isLaunchClip || (isReturnToArrangement && hasTrackRef)) {
+                    resolvedTrack = resolveTrackIndex(req);
+                    if (resolvedTrack < 0) {
+                        p.complete(404, err("track_not_found", "trackName or trackIndex not found"));
+                        return;
+                    }
+                    Track target = (Track) trackBank.getItemAt(resolvedTrack);
+                    resolvedTrackName = target.name().get();
+                    if (isLaunchClip) {
+                        ClipLauncherSlotBank slots = target.clipLauncherSlotBank();
+                        if (slotParam >= slots.getSizeOfBank()) {
+                            p.complete(400, err("invalid_slot", "slot must be 0.." + (slots.getSizeOfBank() - 1)));
+                            return;
+                        }
+                        launchSlot = (ClipLauncherSlot) slots.getItemAt(slotParam);
+                        if (!launchSlot.hasContent().get()) {
+                            p.complete(404, err("no_clip", "slot " + slotParam + " has no clip on '" + resolvedTrackName + "'"));
+                            return;
+                        }
+                    }
+                }
+                switch (act) {
+                    case "play" -> transport.play();
+                    case "continue" -> transport.continuePlayback();
+                    case "stop" -> transport.stop();
+                    case "toggleplay" -> transport.togglePlay();
+                    case "undo" -> application.undo();
+                    case "redo" -> application.redo();
+                    case "settempo" -> transport.tempo().setRaw(tempoBpm);
+                    case "setposition", "setpositionbeats" -> transport.setPosition(positionBeats);
+                    case "arrangerrecord", "setarrangerrecord" -> transport.isArrangerRecordEnabled().set(enabled);
+                    case "returntoarrangement" -> {
+                        if (resolvedTrack >= 0) {
+                            ((Track) trackBank.getItemAt(resolvedTrack)).returnToArrangement();
+                        } else {
+                            transport.returnToArrangement();
+                        }
+                    }
+                    case "launchclip" -> launchSlot.launch();
+                    default -> {
+                        p.complete(400, err("unsupported_action",
+                                "action must be play|continue|stop|togglePlay|undo|redo|setTempo|setPosition|arrangerRecord|returnToArrangement|launchClip"));
+                        return;
+                    }
+                }
+                final int rt = resolvedTrack;
+                final String rtName = resolvedTrackName;
+                final ClipLauncherSlot ls = launchSlot;
+                later(p, 180L, () -> {
+                    try {
+                        StringBuilder sb = new StringBuilder();
+                        sb.append("{\"ok\":true,\"action\":").append(Json.quote(action));
+                        if (isLaunchClip && ls != null) {
+                            sb.append(",\"launched\":{\"trackIndex\":").append(rt)
+                                    .append(",\"trackName\":").append(Json.quote(rtName))
+                                    .append(",\"slot\":").append(slotParam)
+                                    .append(",\"hasContent\":").append(ls.hasContent().get())
+                                    .append(",\"playing\":").append(ls.isPlaying().get())
+                                    .append(",\"queued\":").append(ls.isPlaybackQueued().get())
+                                    .append('}');
+                        }
+                        if (isReturnToArrangement && rt >= 0) {
+                            sb.append(",\"track\":{\"index\":").append(rt)
+                                    .append(",\"name\":").append(Json.quote(rtName)).append('}');
+                        }
+                        if (isSetPosition) {
+                            sb.append(",\"requestedPositionBeats\":").append(fmt(positionBeats));
+                        }
+                        if (isArrangerRecord) {
+                            sb.append(",\"requestedArrangerRecord\":").append(enabled);
+                        }
+                        sb.append(",\"transport\":").append(transportStateJson());
+                        sb.append('}');
+                        p.complete(sb.toString());
+                    } catch (Throwable t) {
+                        p.fail(t);
+                    }
+                });
+            } catch (Throwable t) {
+                p.fail(t);
+            }
+        }, 8000L);
+        respond(ex, r.status, r.body);
+    }
+
+    // ------------------------------------------------------------------
+    // Spike: SHA-gated 5.2 reflection access for audio events
+    // ------------------------------------------------------------------
+
+    private AudioEventReflection.Target resolveAudioTarget(Map<String, Object> req, Pending p) {
+        int clipIndex = integer(req, "clipIndex", -1);
+        if (clipIndex >= 0) {
+            int trackIdx = resolveTrackIndex(req);
+            if (trackIdx < 0) {
+                p.complete(404, err("track_not_found", "trackName or trackIndex not found"));
+                return null;
+            }
+            Track target = (Track) trackBank.getItemAt(trackIdx);
+            Object trackTarget = AudioEventReflection.trackTarget(target);
+            if (trackTarget == null) {
+                p.complete(500, err("reflection_unavailable", "could not unwrap TrackProxy target"));
+                return null;
+            }
+            return new AudioEventReflection.Target(null, arrangerClip, false, trackTarget, clipIndex);
+        }
+        boolean arranger = bool(req, "arranger", false);
+        if (arranger) {
+            if (!arrangerClip.exists().get()) {
+                p.complete(404, err("no_clip", "no Arrangement clip is selected in the editor"));
+                return null;
+            }
+            return new AudioEventReflection.Target(null, arrangerClip, true, null, -1);
+        }
+        int trackIdx = resolveTrackIndex(req);
+        if (trackIdx < 0) {
+            p.complete(404, err("track_not_found", "trackName or trackIndex not found"));
+            return null;
+        }
+        int slotIndex = integer(req, "slot", -1);
+        if (slotIndex < 0) {
+            p.complete(400, err("bad_request", "slot is required"));
+            return null;
+        }
+        Track target = (Track) trackBank.getItemAt(trackIdx);
+        ClipLauncherSlotBank slots = target.clipLauncherSlotBank();
+        if (slotIndex >= slots.getSizeOfBank()) {
+            p.complete(400, err("invalid_slot", "slot must be 0.." + (slots.getSizeOfBank() - 1)));
+            return null;
+        }
+        ClipLauncherSlot slot = (ClipLauncherSlot) slots.getItemAt(slotIndex);
+        if (!slot.hasContent().get()) {
+            p.complete(404, err("no_clip", "slot " + slotIndex + " has no clip on '" + target.name().get() + "'"));
+            return null;
+        }
+        return new AudioEventReflection.Target(slot, arrangerClip, false, null, -1);
+    }
+
+    private void handleClipTempo(HttpExchange ex) throws Exception {
+        if (!requireMethod(ex, "GET", "POST")) return;
+        Map<String, Object> req = Params.requestMap(ex);
+        if (bool(req, "gate", false)) {
+            respond(ex, 200, AudioEventReflection.gateStatus(host));
+            return;
+        }
+        final boolean apply = bool(req, "apply", false);
+        final boolean keepEnd = bool(req, "keepEnd", true);
+        final double tempo = dbl(req, "tempo", Double.NaN);
+        if (apply && !Double.isFinite(tempo)) {
+            respond(ex, 400, err("bad_request", "tempo is required when apply=true"));
+            return;
+        }
+        Resp r = callOnBitwig(p -> {
+            try {
+                AudioEventReflection.Target target = resolveAudioTarget(req, p);
+                if (target == null) return;
+                CompletableFuture<AudioEventReflection.Result> done = new CompletableFuture<>();
+                try {
+                    AudioEventReflection.runOnDocumentThread(() -> {
+                        try {
+                            done.complete(AudioEventReflection.executeTempo(host, target, apply, tempo, keepEnd, req));
+                        } catch (Throwable t) {
+                            done.complete(new AudioEventReflection.Result(500,
+                                    err("internal_error", t.getClass().getSimpleName() + ": " + t.getMessage())));
+                        }
+                    });
+                } catch (Throwable t) {
+                    p.complete(500, err("internal_error", t.getClass().getSimpleName() + ": " + t.getMessage()));
+                    return;
+                }
+                long deadline = System.currentTimeMillis() + 5000L;
+                poll(p, deadline,
+                        () -> done.isDone(),
+                        25L,
+                        () -> {
+                            AudioEventReflection.Result res = done.get();
+                            p.complete(res.status, res.body);
+                        },
+                        () -> p.complete(504, err("timeout", "timed out waiting for document thread")));
+            } catch (Throwable t) {
+                p.fail(t);
+            }
+        }, 8000L);
+        respond(ex, r.status, r.body);
+    }
+
+    private void handleAudioEvents(HttpExchange ex) throws Exception {
+        if (!requireMethod(ex, "GET", "POST")) return;
+        Map<String, Object> req = Params.requestMap(ex);
+        if (bool(req, "gate", false)) {
+            respond(ex, 200, AudioEventReflection.gateStatus(host));
+            return;
+        }
+        final boolean apply = bool(req, "apply", false);
+        Resp r = callOnBitwig(p -> {
+            try {
+                AudioEventReflection.Target target = resolveAudioTarget(req, p);
+                if (target == null) return;
+                CompletableFuture<AudioEventReflection.Result> done = new CompletableFuture<>();
+                try {
+                    AudioEventReflection.runOnDocumentThread(() -> {
+                        try {
+                            done.complete(AudioEventReflection.executeEvents(host, target, apply, req));
+                        } catch (Throwable t) {
+                            done.complete(new AudioEventReflection.Result(500,
+                                    err("internal_error", t.getClass().getSimpleName() + ": " + t.getMessage())));
+                        }
+                    });
+                } catch (Throwable t) {
+                    p.complete(500, err("internal_error", t.getClass().getSimpleName() + ": " + t.getMessage()));
+                    return;
+                }
+                long deadline = System.currentTimeMillis() + 5000L;
+                poll(p, deadline,
+                        () -> done.isDone(),
+                        25L,
+                        () -> {
+                            AudioEventReflection.Result res = done.get();
+                            p.complete(res.status, res.body);
+                        },
+                        () -> p.complete(504, err("timeout", "timed out waiting for document thread")));
+            } catch (Throwable t) {
+                p.fail(t);
+            }
+        }, 8000L);
+        respond(ex, r.status, r.body);
+    }
+
+    private void handleArrangerClips(HttpExchange ex) throws Exception {
+        if (!requireMethod(ex, "GET")) return;
+        Map<String, Object> req = Params.requestMap(ex);
+        if (bool(req, "gate", false)) {
+            respond(ex, 200, AudioEventReflection.gateStatus(host));
+            return;
+        }
+        final boolean includeEvents = bool(req, "includeEvents", false);
+        final boolean filterTrack = has(req, "trackName") || has(req, "trackIndex") || has(req, "track");
+        Resp r = callOnBitwig(p -> {
+            try {
+                List<AudioEventReflection.TrackRef> tracks = new ArrayList<>();
+                if (filterTrack) {
+                    int trackIdx = resolveTrackIndex(req);
+                    if (trackIdx < 0) {
+                        p.complete(404, err("track_not_found", "trackName or trackIndex not found"));
+                        return;
+                    }
+                    Track track = (Track) trackBank.getItemAt(trackIdx);
+                    tracks.add(new AudioEventReflection.TrackRef(trackIdx, track.name().get(),
+                            AudioEventReflection.trackTarget(track)));
+                } else {
+                    for (int t = 0; t < TRACK_BANK_SIZE; t++) {
+                        Track track = (Track) trackBank.getItemAt(t);
+                        if (!track.exists().get()) continue;
+                        tracks.add(new AudioEventReflection.TrackRef(t, track.name().get(),
+                                AudioEventReflection.trackTarget(track)));
+                    }
+                }
+                CompletableFuture<AudioEventReflection.Result> done = new CompletableFuture<>();
+                try {
+                    AudioEventReflection.runOnDocumentThread(() -> {
+                        try {
+                            done.complete(AudioEventReflection.listArrangerClips(host, tracks, includeEvents));
+                        } catch (Throwable t) {
+                            done.complete(new AudioEventReflection.Result(500,
+                                    err("internal_error", t.getClass().getSimpleName() + ": " + t.getMessage())));
+                        }
+                    });
+                } catch (Throwable t) {
+                    p.complete(500, err("internal_error", t.getClass().getSimpleName() + ": " + t.getMessage()));
+                    return;
+                }
+                long deadline = System.currentTimeMillis() + 5000L;
+                poll(p, deadline,
+                        () -> done.isDone(),
+                        25L,
+                        () -> {
+                            AudioEventReflection.Result res = done.get();
+                            p.complete(res.status, res.body);
+                        },
+                        () -> p.complete(504, err("timeout", "timed out waiting for document thread")));
+            } catch (Throwable t) {
+                p.fail(t);
+            }
+        }, 8000L);
+        respond(ex, r.status, r.body);
+    }
+
+    private void stopHttpServer() {
+        HttpServer s = server;
+        server = null;
+        if (s != null) {
+            try {
+                s.stop(0);
+            } catch (Throwable ignored) {
+                // already stopped
+            }
+        }
+        ExecutorService e = httpExecutor;
+        httpExecutor = null;
+        if (e != null) {
+            try {
+                e.shutdownNow();
+            } catch (Throwable ignored) {
+                // already stopped
+            }
+        }
+    }
+}

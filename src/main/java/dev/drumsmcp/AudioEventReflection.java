@@ -1,0 +1,1661 @@
+package dev.drumsmcp;
+
+import com.bitwig.extension.controller.api.Clip;
+import com.bitwig.extension.controller.api.ClipLauncherSlot;
+import com.bitwig.extension.controller.api.ControllerHost;
+
+import java.io.InputStream;
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.net.URI;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Narrow Bitwig 5.2 in-process reflection access for audio events.
+ *
+ * Bitwig 5.2's public extension API has no audio-event editing surface. This class
+ * reaches the same obfuscated model objects that Bitwig's own actions use:
+ *
+ *   document (CtZ) -> audio clip (VFo / rsV) -> clip content (QiB)
+ *   -> content objects (KFJ) -> audio events (qan) -> content timeline (Wvq / dFY)
+ *
+ * The tempo path deliberately mirrors Bitwig's "Set Event Tempo" operation:
+ *   B1h.vyf(List events, KFJ content, double tempo, boolean keepEnd)
+ * inside Bitwig's own Eke/duX undo transaction.
+ *
+ * Other fields use the model's own public/protected setters on qan/Wvq inside the
+ * same Eke transaction, so Bitwig records one undo step and keeps its own listeners
+ * and clip layout in sync.
+ *
+ * These are obfuscated internal classes and are hardware/version specific, so
+ * every call is gated on the exact loaded host JAR SHA-256. If Bitwig changes,
+ * the endpoints fail closed instead of guessing.
+ */
+final class AudioEventReflection {
+    static final String EXPECTED_HOST_JAR_SHA256 =
+            "88a12c51cf7e93f3c7121d4a438fb0e4525c329147e182cc63a4462bc7862647";
+    static final String TEMPO_UNDO_LABEL = "Set Event Tempo";
+    static final String EDIT_UNDO_LABEL = "Edit Audio Event";
+
+    private static volatile String cachedGateError;
+
+    static final class Result {
+        final int status;
+        final String body;
+
+        Result(int status, String body) {
+            this.status = status;
+            this.body = body;
+        }
+    }
+
+    private static final class GateException extends Exception {
+        GateException(String message) {
+            super(message);
+        }
+    }
+
+    private static final class EventRef {
+        final int index;
+        final Object content;
+        final Object event;
+
+        EventRef(int index, Object content, Object event) {
+            this.index = index;
+            this.content = content;
+            this.event = event;
+        }
+    }
+
+    static final class Target {
+        final ClipLauncherSlot slot;
+        final Clip arrangerClip;
+        final boolean arrangerSelected;
+        final Object arrangerTrackTarget;
+        final int arrangerClipIndex;
+
+        Target(ClipLauncherSlot slot, Clip arrangerClip, boolean arrangerSelected,
+               Object arrangerTrackTarget, int arrangerClipIndex) {
+            this.slot = slot;
+            this.arrangerClip = arrangerClip;
+            this.arrangerSelected = arrangerSelected;
+            this.arrangerTrackTarget = arrangerTrackTarget;
+            this.arrangerClipIndex = arrangerClipIndex;
+        }
+    }
+
+    static final class TrackRef {
+        final int index;
+        final String name;
+        final Object target;
+
+        TrackRef(int index, String name, Object target) {
+            this.index = index;
+            this.name = name;
+            this.target = target;
+        }
+    }
+
+    private static final class Patch {
+        boolean hasTempo;
+        double tempo = Double.NaN;
+        boolean keepEnd = true;
+        String mode;
+        Boolean reverse;
+        Double startBeat;
+        Double lengthBeats;
+        Double contentStartBeat;
+        Double sampleStopTime;
+        Double sampleStopFadeTime;
+        Double fadeInTime;
+        Double fadeOutTime;
+        String fadeInShape;
+        String fadeOutShape;
+        Double fadeInCenterGain;
+        Double fadeOutCenterGain;
+        Double fadeInCurveExponent;
+        Double fadeOutCurveExponent;
+        Double repeatCrossfade;
+        Boolean preserveFormants;
+        Boolean previewOnsets;
+        String preserveTransientsMode;
+        String transientRate;
+        String warpGrainSize;
+        String warpTailMode;
+        Double onsetThreshold;
+        Integer formantEnvelopeResolution;
+        Double gainDb;
+        Double transpose;
+        Double pan;
+
+        boolean hasAny() {
+            return hasTempo || mode != null || reverse != null || startBeat != null
+                    || lengthBeats != null || contentStartBeat != null
+                    || sampleStopTime != null || sampleStopFadeTime != null
+                    || fadeInTime != null || fadeOutTime != null
+                    || fadeInShape != null || fadeOutShape != null
+                    || fadeInCenterGain != null || fadeOutCenterGain != null
+                    || fadeInCurveExponent != null || fadeOutCurveExponent != null
+                    || repeatCrossfade != null || preserveFormants != null
+                    || previewOnsets != null || preserveTransientsMode != null
+                    || transientRate != null || warpGrainSize != null
+                    || warpTailMode != null || onsetThreshold != null
+                    || formantEnvelopeResolution != null
+                    || gainDb != null || transpose != null || pan != null;
+        }
+    }
+
+    private AudioEventReflection() {}
+
+    static void runOnDocumentThread(Runnable runnable) throws Exception {
+        Class<?> gfiClass = Class.forName("com.bitwig.flt.app.GFi");
+        Object app = gfiClass.getMethod("ZUz").invoke(null);
+        Method isEdt = gfiClass.getMethod("isEventDispatchThread");
+        if (Boolean.TRUE.equals(isEdt.invoke(app))) {
+            runnable.run();
+            return;
+        }
+        Method async = gfiClass.getMethod("asyncExec", Runnable.class);
+        async.invoke(app, runnable);
+    }
+
+    static Result executeTempo(
+            ControllerHost host,
+            Target target,
+            boolean apply,
+            double tempo,
+            boolean keepEnd,
+            Map<String, Object> req) {
+        try {
+            checkGate(host);
+            ClipContext ctx = resolveClip(host, target);
+            if (ctx.error != null) return ctx.error;
+
+            boolean arranger = target.arrangerSelected || target.arrangerClipIndex >= 0;
+            String clipClass = ctx.clip.getClass().getName();
+            List<Map<String, Object>> before = readEvents(ctx.clip);
+            Result guard = checkGuards(req, ctx, before);
+            if (guard != null) return guard;
+            List<EventRef> refs = eventRefs(ctx.clip);
+            if (refs.isEmpty()) {
+                return fail(404, "no_events", "the target audio clip has no audio events");
+            }
+            int eventIndex = intField(req, "eventIndex", -1);
+            boolean allEvents = boolField(req, "allEvents", false);
+            if (eventIndex >= refs.size()) {
+                return fail(404, "event_not_found", "eventIndex " + eventIndex
+                        + " is out of range for " + refs.size() + " audio event(s)");
+            }
+            if (apply && refs.size() > 1 && eventIndex < 0 && !allEvents) {
+                return fail(409, "multi_event_clip", "clip has " + refs.size()
+                        + " audio events; pass eventIndex or allEvents=true");
+            }
+            List<Integer> selected = new ArrayList<>();
+            for (EventRef ref : refs) {
+                if (eventIndex < 0 || eventIndex == ref.index) selected.add(ref.index);
+            }
+            if (!apply) {
+                return new Result(200, response(true, arranger, clipClass, apply, tempo, keepEnd,
+                        null, before, before, false));
+            }
+            if (!(tempo >= 20.0 && tempo <= 9999.0)) {
+                return fail(400, "bad_request", "tempo must be in 20..9999");
+            }
+            if (hasMultiWarpCollapse(before, selected) && !boolField(req, "allowWarpCollapse", false)) {
+                return fail(409, "warp_points_collapse",
+                        "Set Event Tempo rewrites a multi-marker warp map into a linear two-anchor map; pass allowWarpCollapse=true to confirm");
+            }
+
+            ClassLoader loader = ctx.document.getClass().getClassLoader();
+            Class<?> ekeClass = Class.forName("com.bitwig.ramona.core.Eke", false, loader);
+            Class<?> zabClass = Class.forName("com.bitwig.ramona.core.zab", false, loader);
+            Class<?> e1rClass = Class.forName("e1r", false, loader);
+            Class<?> bnpClass = Class.forName("bNp", false, loader);
+            Class<?> b1hClass = Class.forName("B1h", false, loader);
+            Class<?> kfjClass = Class.forName("KFJ", false, loader);
+            if (!zabClass.isInstance(ctx.document)) {
+                return fail(501, "reflection_unavailable", "document is not a ramona zab context");
+            }
+
+            // bNp(e1r) is Bitwig's empty Eke listener used by the clip operation.
+            Constructor<?> ctor = bnpClass.getDeclaredConstructor(e1rClass);
+            ctor.setAccessible(true);
+            Object eke = ctor.newInstance((Object) null);
+            Method start = ekeClass.getMethod("vyf", zabClass, String.class);
+            Method commit = ekeClass.getMethod("v3W");
+
+            // CtZ.idt() is what lC2/e1r call before starting the change gesture.
+            callOptional(ctx.document, "idt");
+
+            boolean started = Boolean.TRUE.equals(start.invoke(eke, ctx.document, TEMPO_UNDO_LABEL));
+            if (!started) {
+                return fail(409, "undo_refused", "Bitwig's edit transaction refused to start");
+            }
+
+            Method b1hApply = b1hClass.getMethod("vyf", List.class, kfjClass, double.class, boolean.class);
+            boolean committed = false;
+            try {
+                for (EventRef ref : refs) {
+                    if (eventIndex >= 0 && ref.index != eventIndex) continue;
+                    if (!kfjClass.isInstance(ref.content)) {
+                        return fail(501, "reflection_unavailable", "unexpected clip content class: " + ref.content.getClass().getName());
+                    }
+                    b1hApply.invoke(null, List.of(ref.event), ref.content, tempo, keepEnd);
+                }
+            } catch (Throwable t) {
+                try {
+                    commit.invoke(eke);
+                } catch (Throwable ignored) {
+                    // best effort to leave the undo stack consistent
+                }
+                return fail(500, "apply_failed", t.getClass().getSimpleName() + ": " + t.getMessage());
+            }
+            committed = Boolean.TRUE.equals(commit.invoke(eke));
+
+            List<Map<String, Object>> after = readEvents(ctx.clip);
+            boolean verified = isTempoVerified(after, selected, tempo);
+            return new Result(200, response(true, arranger, clipClass, apply, tempo, keepEnd,
+                    new Object[] {TEMPO_UNDO_LABEL, started, committed}, before, after, verified));
+        } catch (GateException e) {
+            return fail(501, "reflection_unavailable", e.getMessage());
+        } catch (IllegalArgumentException e) {
+            return fail(400, "bad_request", e.getMessage());
+        } catch (Throwable t) {
+            return fail(500, "reflection_error", t.getClass().getSimpleName() + ": " + t.getMessage());
+        }
+    }
+
+    static Result executeEvents(
+            ControllerHost host,
+            Target target,
+            boolean apply,
+            Map<String, Object> req) {
+        try {
+            checkGate(host);
+            Patch patch = parsePatch(req);
+            int eventIndex = intField(req, "eventIndex", -1);
+            boolean allEvents = boolField(req, "allEvents", false);
+            String label = stringField(req, "label", patch.hasTempo && !hasOtherEdits(patch)
+                    ? TEMPO_UNDO_LABEL : EDIT_UNDO_LABEL);
+            if (label == null || label.trim().isEmpty()) label = EDIT_UNDO_LABEL;
+
+            ClipContext ctx = resolveClip(host, target);
+            if (ctx.error != null) return ctx.error;
+
+            boolean arranger = target.arrangerSelected || target.arrangerClipIndex >= 0;
+            String clipClass = ctx.clip.getClass().getName();
+            List<Map<String, Object>> before = readEvents(ctx.clip);
+            Result guard = checkGuards(req, ctx, before);
+            if (guard != null) return guard;
+            List<EventRef> refs = eventRefs(ctx.clip);
+            if (refs.isEmpty()) {
+                return fail(404, "no_events", "the target audio clip has no audio events");
+            }
+            if (eventIndex >= refs.size()) {
+                return fail(404, "event_not_found", "eventIndex " + eventIndex
+                        + " is out of range for " + refs.size() + " audio event(s)");
+            }
+            if (apply && refs.size() > 1 && eventIndex < 0 && !allEvents) {
+                return fail(409, "multi_event_clip", "clip has " + refs.size()
+                        + " audio events; pass eventIndex or allEvents=true");
+            }
+            List<Integer> selected = new ArrayList<>();
+            for (EventRef ref : refs) {
+                if (eventIndex < 0 || eventIndex == ref.index) selected.add(ref.index);
+            }
+            if (!apply) {
+                List<Map<String, Object>> warnings = modeWarnings(before, selected, patch, false);
+                return new Result(200, eventsResponse(true, arranger, clipClass, apply, label, selected,
+                        patch, null, before, before, false, warnings));
+            }
+            if (!patch.hasAny()) {
+                return fail(400, "bad_request", "no editable audio-event fields were provided");
+            }
+            if (patch.hasTempo && !(patch.tempo >= 20.0 && patch.tempo <= 9999.0)) {
+                return fail(400, "bad_request", "tempo must be in 20..9999");
+            }
+            if (patch.lengthBeats != null && !(patch.lengthBeats > 0.0)) {
+                return fail(400, "bad_request", "lengthBeats must be > 0");
+            }
+            if (patch.hasTempo && (patch.lengthBeats != null || patch.contentStartBeat != null)) {
+                return fail(400, "bad_request",
+                        "tempo cannot be combined with lengthBeats or contentStartBeat: Set Event Tempo recalculates event timing; apply them in separate requests");
+            }
+            if (patch.hasTempo && "RAW".equalsIgnoreCase(patch.mode)) {
+                return fail(400, "bad_request", "tempo and mode=RAW conflict: Set Event Tempo converts RAW events to a stretch mode");
+            }
+            Result bounds = validatePatchBounds(patch, before, selected);
+            if (bounds != null) return bounds;
+            Result curveGuard = checkCurveGuard(req, before, selected, patch);
+            if (curveGuard != null) return curveGuard;
+            if (patch.hasTempo && hasMultiWarpCollapse(before, selected)
+                    && !boolField(req, "allowWarpCollapse", false)) {
+                return fail(409, "warp_points_collapse",
+                        "Set Event Tempo rewrites a multi-marker warp map into a linear two-anchor map; pass allowWarpCollapse=true to confirm");
+            }
+
+            ClassLoader loader = ctx.document.getClass().getClassLoader();
+            Class<?> ekeClass = Class.forName("com.bitwig.ramona.core.Eke", false, loader);
+            Class<?> zabClass = Class.forName("com.bitwig.ramona.core.zab", false, loader);
+            Class<?> e1rClass = Class.forName("e1r", false, loader);
+            Class<?> bnpClass = Class.forName("bNp", false, loader);
+            Class<?> b1hClass = Class.forName("B1h", false, loader);
+            Class<?> kfjClass = Class.forName("KFJ", false, loader);
+            if (!zabClass.isInstance(ctx.document)) {
+                return fail(501, "reflection_unavailable", "document is not a ramona zab context");
+            }
+
+            // Resolve enums before starting the transaction so unknown names fail cleanly.
+            Object modeEnum = patch.mode == null ? null : enumValue(loader, "xNw", patch.mode);
+            Object fadeInShape = patch.fadeInShape == null ? null : enumValue(loader, "tMn", patch.fadeInShape);
+            Object fadeOutShape = patch.fadeOutShape == null ? null : enumValue(loader, "tMn", patch.fadeOutShape);
+            Object preserveTransients = patch.preserveTransientsMode == null
+                    ? null : enumValue(loader, "LPO", patch.preserveTransientsMode);
+            Object transientRate = patch.transientRate == null ? null : enumValue(loader, "Zco", patch.transientRate);
+            Object warpGrainSize = patch.warpGrainSize == null ? null : enumValue(loader, "j1w", patch.warpGrainSize);
+            Object warpTailMode = patch.warpTailMode == null ? null : enumValue(loader, "FhA", patch.warpTailMode);
+
+            Constructor<?> ctor = bnpClass.getDeclaredConstructor(e1rClass);
+            ctor.setAccessible(true);
+            Object eke = ctor.newInstance((Object) null);
+            Method start = ekeClass.getMethod("vyf", zabClass, String.class);
+            Method commit = ekeClass.getMethod("v3W");
+
+            callOptional(ctx.document, "idt");
+            boolean started = Boolean.TRUE.equals(start.invoke(eke, ctx.document, label));
+            if (!started) {
+                return fail(409, "undo_refused", "Bitwig's edit transaction refused to start");
+            }
+
+            if (patch.hasTempo) {
+                for (EventRef ref : refs) {
+                    if (!selected.contains(ref.index)) continue;
+                    if (!kfjClass.isInstance(ref.content)) {
+                        return fail(501, "reflection_unavailable", "unexpected clip content class: " + ref.content.getClass().getName());
+                    }
+                }
+            }
+
+            Method b1hApply = b1hClass.getMethod("vyf", List.class, kfjClass, double.class, boolean.class);
+            boolean committed = false;
+            try {
+                for (EventRef ref : refs) {
+                    if (eventIndex >= 0 && ref.index != eventIndex) continue;
+                    applyEventPatch(ref.event, ref.content, patch, modeEnum, fadeInShape, fadeOutShape,
+                            preserveTransients, transientRate, warpGrainSize, warpTailMode, b1hApply);
+                }
+            } catch (Throwable t) {
+                try {
+                    commit.invoke(eke);
+                } catch (Throwable ignored) {
+                    // best effort to leave the undo stack consistent
+                }
+                return fail(500, "apply_failed", t.getClass().getSimpleName() + ": " + t.getMessage());
+            }
+            committed = Boolean.TRUE.equals(commit.invoke(eke));
+
+            List<Map<String, Object>> after = readEvents(ctx.clip);
+            boolean verified = verifyPatch(after, selected, patch);
+            List<Map<String, Object>> warnings = modeWarnings(after, selected, patch, true);
+            return new Result(200, eventsResponse(true, arranger, clipClass, apply, label, selected, patch,
+                    new Object[] {label, started, committed}, before, after, verified, warnings));
+        } catch (GateException e) {
+            return fail(501, "reflection_unavailable", e.getMessage());
+        } catch (IllegalArgumentException e) {
+            return fail(400, "bad_request", e.getMessage());
+        } catch (Throwable t) {
+            return fail(500, "reflection_error", t.getClass().getSimpleName() + ": " + t.getMessage());
+        }
+    }
+
+    static String gateStatus(ControllerHost host) {
+        try {
+            checkGate(host);
+            return "{\"ok\":true,\"available\":true,\"hostJarSha256\":" + Json.quote(EXPECTED_HOST_JAR_SHA256) + "}";
+        } catch (GateException e) {
+            return "{\"ok\":true,\"available\":false,\"reason\":" + Json.quote(e.getMessage())
+                    + ",\"expectedHostJarSha256\":" + Json.quote(EXPECTED_HOST_JAR_SHA256) + "}";
+        }
+    }
+
+    private static final class ClipContext {
+        final Object clip;
+        final Object document;
+        final Result error;
+        final String clipName;
+        final double clipStartBeat;
+        final double clipLengthBeats;
+
+        ClipContext(Object clip, Object document, Result error) {
+            this.clip = clip;
+            this.document = document;
+            this.error = error;
+            this.clipName = clip == null ? "" : clipName(clip);
+            this.clipStartBeat = clip == null ? Double.NaN : finiteOr(callOptional(clip, "nCr"), Double.NaN);
+            this.clipLengthBeats = clip == null ? Double.NaN : finiteOr(callOptional(clip, "JZG"), Double.NaN);
+        }
+    }
+
+    private static ClipContext resolveClip(ControllerHost host, Target target) {
+        try {
+            Object clip = null;
+            if (target.arrangerClipIndex >= 0) {
+                if (target.arrangerTrackTarget == null) {
+                    return new ClipContext(null, null,
+                            fail(400, "bad_request", "clipIndex requires a resolved track target"));
+                }
+                List<Object> clips = arrangerClipsForTrack(target.arrangerTrackTarget);
+                if (target.arrangerClipIndex >= clips.size()) {
+                    return new ClipContext(null, null,
+                            fail(404, "clip_not_found", "clipIndex " + target.arrangerClipIndex
+                                    + " is out of range for " + clips.size() + " Arrangement clip(s)"));
+                }
+                clip = clips.get(target.arrangerClipIndex);
+                if (clip == null || callOptional(clip, "d3I") == null) {
+                    return new ClipContext(null, null,
+                            fail(400, "not_audio_clip", "clipIndex " + target.arrangerClipIndex
+                                    + " is not an audio clip"));
+                }
+            } else if (target.arrangerSelected) {
+                clip = findField(target.arrangerClip, "mClip");
+            } else {
+                clip = findField(target.slot, "mClip");
+                if (clip == null && target.slot != null) {
+                    // Fallback: unwrap the slot target (mHR) -> its clip (yFC()).
+                    Object slotTarget = callOptional(target.slot, "getTarget");
+                    if (slotTarget != null) clip = callOptional(slotTarget, "yFC");
+                }
+            }
+            if (clip == null) {
+                return new ClipContext(null, null,
+                        fail(404, "no_clip", "could not resolve an internal audio clip from the proxy"));
+            }
+            Object document = findField(host, "mDocument");
+            if (document == null) {
+                Object doc = callOptional(clip, "yFC", Class.forName("com.bitwig.flt.document.core.iface.TEy"));
+                document = doc;
+            }
+            if (document == null) {
+                return new ClipContext(clip, null,
+                        fail(500, "no_document", "could not resolve the internal document from the host"));
+            }
+            return new ClipContext(clip, document, null);
+        } catch (Throwable t) {
+            return new ClipContext(null, null,
+                    fail(500, "reflection_error", t.getClass().getSimpleName() + ": " + t.getMessage()));
+        }
+    }
+
+    static Object trackTarget(Object trackProxy) {
+        Object target = callOptional(trackProxy, "getTarget");
+        if (target == null) target = callOptional(trackProxy, "getChannel");
+        return target;
+    }
+
+    private static List<Object> arrangerClipsForTrack(Object trackTarget) throws Exception {
+        Object timeline = call(trackTarget, "fDr");
+        Object playlist = call(timeline, "mCZ");
+        return new ArrayList<>(asList(call(playlist, "eU_")));
+    }
+
+    private static String clipName(Object clip) {
+        Object value = callOptional(clip, "LQi");
+        if (value instanceof String s) return s;
+        value = callOptional(clip, "CEy");
+        return value instanceof String s ? s : "";
+    }
+
+    private static Result checkGuards(Map<String, Object> req, ClipContext ctx,
+                                      List<Map<String, Object>> events) {
+        Map<String, Object> first = events.isEmpty() ? null : events.get(0);
+        if (has(req, "expectedClipName")) {
+            String expected = stringField(req, "expectedClipName", "");
+            if (!expected.equals(ctx.clipName)) {
+                return fail(409, "precondition_failed", "expectedClipName '" + expected
+                        + "' does not match clip name '" + ctx.clipName + "'");
+            }
+        }
+        if (has(req, "expectedSampleName")) {
+            String expected = stringField(req, "expectedSampleName", "");
+            Object actual = first == null ? null : first.get("sampleName");
+            String actualName = actual == null ? "" : String.valueOf(actual);
+            if (!expected.equals(actualName)) {
+                return fail(409, "precondition_failed", "expectedSampleName '" + expected
+                        + "' does not match sample name '" + actualName + "'");
+            }
+        }
+        if (has(req, "expectedStartBeat")) {
+            double expected = doubleField(req, "expectedStartBeat", Double.NaN);
+            if (!closeNum(ctx.clipStartBeat, expected, 0.01)) {
+                return fail(409, "precondition_failed", "expectedStartBeat " + expected
+                        + " does not match clip startBeat " + ctx.clipStartBeat);
+            }
+        }
+        if (has(req, "expectedLengthBeats")) {
+            double expected = doubleField(req, "expectedLengthBeats", Double.NaN);
+            double actual = Double.isFinite(ctx.clipLengthBeats)
+                    ? ctx.clipLengthBeats
+                    : (first == null ? Double.NaN : finiteOr(first.get("lengthBeats"), Double.NaN));
+            if (!closeNum(actual, expected, 0.05)) {
+                return fail(409, "precondition_failed", "expectedLengthBeats " + expected
+                        + " does not match clip lengthBeats " + actual);
+            }
+        }
+        if (has(req, "expectedBpm")) {
+            double expected = doubleField(req, "expectedBpm", Double.NaN);
+            Object tempo = first == null ? null : first.get("tempo");
+            if (!(tempo instanceof Number) || !closeNum(((Number) tempo).doubleValue(), expected, 0.05)) {
+                return fail(409, "precondition_failed", "expectedBpm " + expected
+                        + " does not match event tempo " + tempo);
+            }
+        }
+        if (has(req, "expectedMode")) {
+            String expected = stringField(req, "expectedMode", "");
+            String actual = first == null ? null : String.valueOf(first.get("mode"));
+            if (!expected.equalsIgnoreCase(String.valueOf(actual))) {
+                return fail(409, "precondition_failed", "expectedMode '" + expected
+                        + "' does not match event mode '" + actual + "'");
+            }
+        }
+        if (has(req, "expectedWarpPoints")) {
+            int expected = intField(req, "expectedWarpPoints", -1);
+            Object actual = first == null ? null : first.get("warpPoints");
+            if (!(actual instanceof Number) || ((Number) actual).intValue() != expected) {
+                return fail(409, "precondition_failed", "expectedWarpPoints " + expected
+                        + " does not match actual warpPoints " + actual);
+            }
+        }
+        if (has(req, "expectedEventCount")) {
+            int expected = intField(req, "expectedEventCount", -1);
+            if (expected != events.size()) {
+                return fail(409, "precondition_failed", "expectedEventCount " + expected
+                        + " does not match actual event count " + events.size());
+            }
+        }
+        return null;
+    }
+
+    private static boolean closeNum(double actual, double expected, double tolerance) {
+        return Double.isFinite(actual) && Double.isFinite(expected)
+                && Math.abs(actual - expected) <= tolerance;
+    }
+
+    private static void checkGate(ControllerHost host) throws GateException {
+        String cached = cachedGateError;
+        if (cached != null) throw new GateException(cached);
+        String actual;
+        try {
+            actual = sha256(hostJarPath(host));
+        } catch (Exception e) {
+            cachedGateError = "cannot hash host jar: " + e;
+            throw new GateException(cachedGateError);
+        }
+        if (!EXPECTED_HOST_JAR_SHA256.equalsIgnoreCase(actual)) {
+            cachedGateError = "host bitwig.jar sha256 " + actual
+                    + " does not match supported Bitwig 5.2 build " + EXPECTED_HOST_JAR_SHA256;
+            throw new GateException(cachedGateError);
+        }
+    }
+
+    private static Path hostJarPath(ControllerHost host) {
+        try {
+            if (host.getClass().getProtectionDomain() != null
+                    && host.getClass().getProtectionDomain().getCodeSource() != null) {
+                URI uri = host.getClass().getProtectionDomain().getCodeSource().getLocation().toURI();
+                Path p = Paths.get(uri);
+                if (Files.isRegularFile(p)) return p;
+            }
+        } catch (Exception ignored) {
+            // fall through
+        }
+        String root = System.getProperty("installationRoot", "/opt/bitwig-studio");
+        return Paths.get(root, "bin", "bitwig.jar");
+    }
+
+    private static String sha256(Path path) throws Exception {
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        byte[] buf = new byte[65536];
+        try (InputStream in = Files.newInputStream(path)) {
+            int n;
+            while ((n = in.read(buf)) > 0) digest.update(buf, 0, n);
+        }
+        return HexFormat.of().formatHex(digest.digest());
+    }
+
+    private static List<Object> clipContentObjects(Object clip) throws Exception {
+        Object content = call(clip, "d3I");
+        List<?> list = asList(call(content, "MYv"));
+        return new ArrayList<>(list);
+    }
+
+    private static List<EventRef> eventRefs(Object clip) throws Exception {
+        List<EventRef> refs = new ArrayList<>();
+        int index = 0;
+        for (Object kfj : clipContentObjects(clip)) {
+            for (Object event : asList(call(kfj, "eU_"))) {
+                refs.add(new EventRef(index++, kfj, event));
+            }
+        }
+        return refs;
+    }
+
+    private static List<Map<String, Object>> readEvents(Object clip) throws Exception {
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (EventRef ref : eventRefs(clip)) {
+            out.add(readEvent(ref.event));
+        }
+        return out;
+    }
+
+    static Result listArrangerClips(ControllerHost host, List<TrackRef> tracks, boolean includeEvents) {
+        try {
+            checkGate(host);
+            List<Map<String, Object>> trackRows = new ArrayList<>();
+            for (TrackRef track : tracks) {
+                Map<String, Object> row = new LinkedHashMap<>();
+                row.put("trackIndex", track.index);
+                row.put("trackName", track.name);
+                row.put("targetClass", track.target == null ? null : track.target.getClass().getName());
+                List<Map<String, Object>> clipRows = new ArrayList<>();
+                try {
+                    if (track.target == null) {
+                        row.put("error", "track proxy has no internal target");
+                    } else {
+                        List<Object> clips = arrangerClipsForTrack(track.target);
+                        for (int ci = 0; ci < clips.size(); ci++) {
+                            clipRows.add(arrangerClipRow(ci, clips.get(ci), includeEvents));
+                        }
+                    }
+                } catch (Throwable t) {
+                    row.put("error", t.getClass().getSimpleName() + ": " + t.getMessage());
+                }
+                row.put("clips", clipRows);
+                trackRows.add(row);
+            }
+            Map<String, Object> root = new LinkedHashMap<>();
+            root.put("ok", true);
+            root.put("tracks", trackRows);
+            return new Result(200, jsonValue(root));
+        } catch (GateException e) {
+            return fail(501, "reflection_unavailable", e.getMessage());
+        } catch (Throwable t) {
+            return fail(500, "reflection_error", t.getClass().getSimpleName() + ": " + t.getMessage());
+        }
+    }
+
+    private static Map<String, Object> arrangerClipRow(int index, Object clip, boolean includeEvents) {
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("clipIndex", index);
+        row.put("clipClass", clip == null ? null : clip.getClass().getSimpleName());
+        boolean audio = clip != null && callOptional(clip, "d3I") != null;
+        row.put("audio", audio);
+        String rawName = clip == null ? "" : clipName(clip);
+        row.put("name", rawName);
+        double startBeat = clip == null ? Double.NaN : finiteOr(callOptional(clip, "nCr"), Double.NaN);
+        double endBeat = clip == null ? Double.NaN : finiteOr(callOptional(clip, "Rlz"), Double.NaN);
+        double lengthBeats = clip == null ? Double.NaN : finiteOr(callOptional(clip, "JZG"), Double.NaN);
+        double loopStart = clip == null ? Double.NaN : finiteOr(callOptional(clip, "vPP"), Double.NaN);
+        double loopEnd = clip == null ? Double.NaN : finiteOr(callOptional(clip, "Vk"), Double.NaN);
+        List<Map<String, Object>> events = new ArrayList<>();
+        if (audio) {
+            try {
+                events = readEvents(clip);
+            } catch (Throwable t) {
+                row.put("error", t.getClass().getSimpleName() + ": " + t.getMessage());
+            }
+        }
+        Map<String, Object> first = events.isEmpty() ? null : events.get(0);
+        if (!Double.isFinite(startBeat) && first != null) {
+            startBeat = finiteOr(first.get("startBeat"), Double.NaN);
+        }
+        if (!Double.isFinite(lengthBeats) && first != null) {
+            lengthBeats = finiteOr(first.get("lengthBeats"), Double.NaN);
+        }
+        if (!Double.isFinite(endBeat) && Double.isFinite(startBeat) && Double.isFinite(lengthBeats)) {
+            endBeat = startBeat + lengthBeats;
+        }
+        String sampleName = first == null || first.get("sampleName") == null
+                ? "" : String.valueOf(first.get("sampleName"));
+        String displayName = !rawName.isBlank() ? rawName : sampleName;
+        row.put("sampleName", sampleName);
+        row.put("displayName", displayName);
+        row.put("startBeat", startBeat);
+        row.put("endBeat", endBeat);
+        row.put("lengthBeats", lengthBeats);
+        row.put("loopStartBeat", loopStart);
+        row.put("loopEndBeat", loopEnd);
+        if (audio) {
+            row.put("eventCount", events.size());
+            if (includeEvents) {
+                row.put("events", events);
+            } else if (first != null) {
+                row.put("mode", first.get("mode"));
+                row.put("tempo", first.get("tempo"));
+                row.put("warpPoints", first.get("warpPoints"));
+                row.put("raw", first.get("raw"));
+                row.put("reverse", first.get("reverse"));
+            }
+        }
+        return row;
+    }
+
+    private static Map<String, Object> readEvent(Object event) throws Exception {
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("sampleName", eventSampleName(event));
+        Object mode = call(event, "Er2");
+        row.put("mode", enumName(mode));
+        row.put("originalMode", enumName(callOptional(event, "gGb")));
+        boolean raw = Boolean.TRUE.equals(callOptional(event, "JLG"));
+        row.put("raw", raw);
+        row.put("reverse", Boolean.TRUE.equals(callOptional(event, "ztv")));
+
+        double beats = number(event, "JZG");
+        double startBeat = number(event, "nCr");
+        double endBeat = finiteOr(callOptional(event, "Rlz"), startBeat + beats);
+        double contentStartBeat = finiteOr(callOptional(event, "n3U"), startBeat);
+        double contentEndBeat = finiteOr(callOptional(event, "hkj"), contentStartBeat + beats);
+        double startSec = number(event, "KIJ");
+        double endSec = number(event, "Ii2");
+        double eventTempo = endSec > startSec ? 60.0 * beats / (endSec - startSec) : Double.NaN;
+
+        row.put("tempo", eventTempo);
+        row.put("lengthBeats", beats);
+        row.put("startBeat", startBeat);
+        row.put("endBeat", endBeat);
+        row.put("contentStartBeat", contentStartBeat);
+        row.put("contentEndBeat", contentEndBeat);
+        row.put("startSeconds", startSec);
+        row.put("endSeconds", endSec);
+        row.put("sourceDuration", finiteOr(callOptional(event, "Olf"), Double.NaN));
+        row.put("sampleStopTime", finiteOr(callOptional(event, "ACR"), Double.NaN));
+        row.put("sampleStopFadeTime", finiteOr(callOptional(event, "IQ"), Double.NaN));
+        row.put("repeatCrossfade", finiteOr(callOptional(event, "QK"), Double.NaN));
+
+        row.put("fadeInTime", finiteOr(callOptional(event, "yFC"), Double.NaN));
+        row.put("fadeOutTime", finiteOr(callOptional(event, "gEc"), Double.NaN));
+        row.put("fadeInShape", enumName(callOptional(event, "iah")));
+        row.put("fadeOutShape", enumName(callOptional(event, "WJt")));
+        row.put("fadeInCenterGain", finiteOr(callOptional(event, "Jfu"), Double.NaN));
+        row.put("fadeOutCenterGain", finiteOr(callOptional(event, "ZUJ"), Double.NaN));
+        row.put("fadeInCurveExponent", finiteOr(callOptional(event, "JKG"), Double.NaN));
+        row.put("fadeOutCurveExponent", finiteOr(callOptional(event, "HwB"), Double.NaN));
+
+        int warpPoints = -1;
+        List<Map<String, Object>> warps = new ArrayList<>();
+        try {
+            Object warpMap = call(event, "gLC");
+            Object xby = call(warpMap, "cDI");
+            Object list = callOptional(xby, "TaW");
+            if (list instanceof Iterable<?> it) {
+                for (Object marker : it) {
+                    Map<String, Object> point = new LinkedHashMap<>();
+                    point.put("beat", finiteOr(callOptional(marker, "v3W"), Double.NaN));
+                    point.put("seconds", finiteOr(callOptional(marker, "vyf"), Double.NaN));
+                    warps.add(point);
+                }
+                warpPoints = warps.size();
+            }
+            if (warpPoints < 0) {
+                Object count = call(xby, "v3W");
+                if (count instanceof Number n) warpPoints = n.intValue();
+            }
+        } catch (Throwable ignored) {
+            // diagnostics only
+        }
+        row.put("warpPoints", warpPoints);
+        row.put("warps", warps);
+
+        Object wvq = callOptional(event, "HX");
+        if (wvq != null) {
+            row.put("preserveFormants", Boolean.TRUE.equals(callOptional(wvq, "XPt")));
+            row.put("preserveTransientsMode", enumName(callOptional(wvq, "gLC")));
+            row.put("transientRate", enumName(callOptional(wvq, "JsS")));
+            row.put("warpGrainSize", enumName(callOptional(wvq, "eLV")));
+            row.put("warpTailMode", enumName(callOptional(wvq, "klT")));
+            row.put("previewOnsets", Boolean.TRUE.equals(callOptional(wvq, "YkC")));
+            row.put("onsetThreshold", finiteOr(callOptional(wvq, "Jfu"), Double.NaN));
+            row.put("formantEnvelopeResolution", intOrNull(callOptional(wvq, "WRy")));
+            row.put("hasFormantExpression", callOptional(wvq, "GgA") != null);
+            Object amplitude = readExpression(wvq, "amplitude", contentStartBeat);
+            Object transpose = readExpression(wvq, "transpose", contentStartBeat);
+            Object panning = readExpression(wvq, "panning", contentStartBeat);
+            row.put("gainDb", expressionGainDb(amplitude));
+            row.put("gainLinear", expressionGainLinear(amplitude));
+            row.put("gainPoints", expressionPointCount(amplitude));
+            row.put("transpose", expressionDomain(transpose));
+            row.put("transposePoints", expressionPointCount(transpose));
+            row.put("pan", expressionDomain(panning));
+            row.put("panPoints", expressionPointCount(panning));
+        } else {
+            row.put("preserveFormants", null);
+            row.put("preserveTransientsMode", null);
+            row.put("transientRate", null);
+            row.put("warpGrainSize", null);
+            row.put("warpTailMode", null);
+            row.put("previewOnsets", null);
+            row.put("onsetThreshold", Double.NaN);
+            row.put("formantEnvelopeResolution", null);
+            row.put("hasFormantExpression", null);
+            row.put("gainDb", null);
+            row.put("gainLinear", null);
+            row.put("gainPoints", null);
+            row.put("transpose", null);
+            row.put("transposePoints", null);
+            row.put("pan", null);
+            row.put("panPoints", null);
+        }
+        return row;
+    }
+
+    /**
+     * Sample basename for an audio event. On 5.2 `qan.CEy()` returns the source
+     * sample name (QWP/sJP; usually the file basename). Some sources carry the
+     * path in `vPP().gEc()`; fall back to its basename when CEy is empty.
+     */
+    private static String eventSampleName(Object event) {
+        try {
+            Object name = callOptional(event, "CEy");
+            if (name instanceof String s && !s.isBlank()) return s;
+        } catch (Throwable ignored) {
+            // fall through to path basename
+        }
+        try {
+            Object source = callOptional(event, "vPP");
+            if (source != null) {
+                Object path = callOptional(source, "gEc");
+                if (path instanceof String p && !p.isBlank()) {
+                    int slash = Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\'));
+                    return slash >= 0 && slash + 1 < p.length() ? p.substring(slash + 1) : p;
+                }
+            }
+        } catch (Throwable ignored) {
+            // diagnostics only
+        }
+        return "";
+    }
+
+    /**
+     * Read an audio-event expression lane. The result carries the expression's
+     * domain value at the event start and the number of stored points. Null means
+     * the event has no curve for that expression (the range default applies).
+     */
+    private static Object readExpression(Object wvq, String name, double atBeat) throws Exception {
+        Object lane = callOptional(wvq, "v3W", name, false);
+        if (lane == null) return null;
+        List<?> points = asList(call(lane, "eU_"));
+        double domain = Double.NaN;
+        try {
+            Object range = call(lane, "MZO");
+            double norm = ((Number) call(lane, "vyf", atBeat, false)).doubleValue();
+            domain = ((Number) call(range, "v3W", norm)).doubleValue();
+        } catch (Throwable ignored) {
+            if (!points.isEmpty()) {
+                domain = ((Number) call(points.get(0), "vyf")).doubleValue();
+            }
+        }
+        return new ExpressionRead(points.size(), domain);
+    }
+
+    private static final class ExpressionRead {
+        final int points;
+        final double domain;
+
+        ExpressionRead(int points, double domain) {
+            this.points = points;
+            this.domain = domain;
+        }
+    }
+
+    private static Object expressionPointCount(Object read) {
+        if (read == null) return 0;
+        return ((ExpressionRead) read).points;
+    }
+
+    private static Object expressionDomain(Object read) {
+        if (read == null) return null;
+        double d = ((ExpressionRead) read).domain;
+        return Double.isFinite(d) ? d : null;
+    }
+
+    private static Object expressionGainLinear(Object read) {
+        if (read == null) return 1.0;
+        double stored = ((ExpressionRead) read).domain;
+        if (!Double.isFinite(stored)) return null;
+        double linear = Math.pow(stored, 3.0);
+        return Double.isFinite(linear) ? linear : null;
+    }
+
+    private static Object expressionGainDb(Object read) {
+        if (read == null) return 0.0;
+        double stored = ((ExpressionRead) read).domain;
+        if (!Double.isFinite(stored) || stored <= 0.0) return null;
+        return 60.0 * Math.log10(stored);
+    }
+
+    /**
+     * Apply one event patch in a fixed phase order so combined patches are
+     * deterministic and mode/tempo interactions do not depend on JSON key order:
+     *   mode -> tempo -> timing -> trim/reverse -> fades -> warp options -> expressions
+     */
+    private static void applyEventPatch(
+            Object event,
+            Object kfjContent,
+            Patch patch,
+            Object modeEnum,
+            Object fadeInShape,
+            Object fadeOutShape,
+            Object preserveTransients,
+            Object transientRate,
+            Object warpGrainSize,
+            Object warpTailMode,
+            Method b1hApply) throws Exception {
+        // 1. Mode first so a combined mode+tempo patch keeps the requested algorithm
+        //    even when the event starts in RAW mode.
+        if (modeEnum != null) {
+            call(event, "vyf", modeEnum);
+        }
+        // 2. Bitwig's own Set Event Tempo operation.
+        if (patch.hasTempo) {
+            b1hApply.invoke(null, List.of(event), kfjContent, patch.tempo, patch.keepEnd);
+        }
+        // 3. Event timing/placement.
+        if (patch.startBeat != null) call(event, "FMm", patch.startBeat);
+        if (patch.lengthBeats != null) call(event, "Jfu", patch.lengthBeats);
+        if (patch.contentStartBeat != null) call(event, "ZUJ", patch.contentStartBeat);
+
+        Object wvq = callOptional(event, "HX");
+
+        // 4. Source trim and reverse.
+        if (patch.sampleStopTime != null) call(event, "b2x", patch.sampleStopTime);
+        if (patch.sampleStopFadeTime != null) call(event, "hst", patch.sampleStopFadeTime);
+        if (wvq != null && patch.reverse != null) call(wvq, "TaW", patch.reverse);
+
+        // 5. Fades (times are in beats; validated against effective event length up front).
+        if (patch.fadeInTime != null) call(event, "vyf", patch.fadeInTime);
+        if (patch.fadeOutTime != null) call(event, "sJP", patch.fadeOutTime);
+        if (fadeInShape != null) call(event, "vyf", fadeInShape);
+        if (fadeOutShape != null) call(event, "v3W", fadeOutShape);
+        if (patch.fadeInCenterGain != null) call(event, "yFC", patch.fadeInCenterGain);
+        if (patch.fadeOutCenterGain != null) call(event, "gEc", patch.fadeOutCenterGain);
+        if (patch.fadeInCurveExponent != null) call(event, "FLW", patch.fadeInCurveExponent);
+        if (patch.fadeOutCurveExponent != null) call(event, "caD", patch.fadeOutCurveExponent);
+        if (patch.repeatCrossfade != null) call(event, "ycY", patch.repeatCrossfade);
+
+        // 6. Warp/formant/transient options.
+        if (wvq != null) {
+            if (patch.preserveFormants != null) call(wvq, "ZUJ", patch.preserveFormants);
+            if (preserveTransients != null) call(wvq, "v3W", preserveTransients);
+            if (transientRate != null) call(wvq, "v3W", transientRate);
+            if (warpGrainSize != null) call(wvq, "v3W", warpGrainSize);
+            if (warpTailMode != null) call(wvq, "v3W", warpTailMode);
+            if (patch.previewOnsets != null) call(wvq, "iah", patch.previewOnsets);
+            if (patch.onsetThreshold != null) call(wvq, "sJP", patch.onsetThreshold);
+            if (patch.formantEnvelopeResolution != null) call(wvq, "v3W", patch.formantEnvelopeResolution);
+        }
+
+        // 7. Expression curves last so contentStartBeat has already been applied.
+        if (wvq != null) {
+            if (patch.gainDb != null) setExpressionConstant(wvq, event, "amplitude", gainStoredFromDb(patch.gainDb));
+            if (patch.transpose != null) setExpressionConstant(wvq, event, "transpose", patch.transpose);
+            if (patch.pan != null) setExpressionConstant(wvq, event, "panning", patch.pan);
+        }
+    }
+
+    private static Result checkCurveGuard(
+            Map<String, Object> req,
+            List<Map<String, Object>> events,
+            List<Integer> selected,
+            Patch patch) {
+        if (boolField(req, "overwriteCurves", false)) return null;
+        Map<String, String> edits = new LinkedHashMap<>();
+        if (patch.gainDb != null) edits.put("gainDb", "gainPoints");
+        if (patch.transpose != null) edits.put("transpose", "transposePoints");
+        if (patch.pan != null) edits.put("pan", "panPoints");
+        if (edits.isEmpty()) return null;
+        for (int idx : selected) {
+            if (idx < 0 || idx >= events.size()) continue;
+            Map<String, Object> event = events.get(idx);
+            for (Map.Entry<String, String> edit : edits.entrySet()) {
+                Object points = event.get(edit.getValue());
+                if (points instanceof Number n && n.intValue() > 1) {
+                    return fail(409, "curve_overwrite_required", "event " + idx + " has "
+                            + n.intValue() + " " + edit.getKey()
+                            + " automation points; pass overwriteCurves=true to replace the curve with a constant");
+                }
+            }
+        }
+        return null;
+    }
+
+    private static Result validatePatchBounds(Patch patch, List<Map<String, Object>> events, List<Integer> selected) {
+        if (patch.fadeInTime != null && patch.fadeInTime < 0.0) {
+            return fail(400, "bad_request", "fadeInTime must be >= 0");
+        }
+        if (patch.fadeOutTime != null && patch.fadeOutTime < 0.0) {
+            return fail(400, "bad_request", "fadeOutTime must be >= 0");
+        }
+        if (patch.sampleStopTime != null && patch.sampleStopTime < 0.0) {
+            return fail(400, "bad_request", "sampleStopTime must be >= 0");
+        }
+        if (patch.sampleStopFadeTime != null && patch.sampleStopFadeTime < 0.0) {
+            return fail(400, "bad_request", "sampleStopFadeTime must be >= 0");
+        }
+        if (patch.contentStartBeat != null && patch.contentStartBeat < 0.0) {
+            return fail(400, "bad_request", "contentStartBeat must be >= 0");
+        }
+        for (int idx : selected) {
+            if (idx < 0 || idx >= events.size()) continue;
+            Map<String, Object> event = events.get(idx);
+            double effectiveLength = effectiveLengthBeats(event, patch);
+            boolean touchesFades = patch.fadeInTime != null || patch.fadeOutTime != null;
+            boolean mayChangeLength = patch.hasTempo || patch.lengthBeats != null;
+            if ((touchesFades || mayChangeLength) && Double.isFinite(effectiveLength) && effectiveLength > 0.0) {
+                double fadeIn = patch.fadeInTime != null
+                        ? patch.fadeInTime : finiteOr(event.get("fadeInTime"), 0.0);
+                double fadeOut = patch.fadeOutTime != null
+                        ? patch.fadeOutTime : finiteOr(event.get("fadeOutTime"), 0.0);
+                if (fadeIn < 0.0) fadeIn = 0.0;
+                if (fadeOut < 0.0) fadeOut = 0.0;
+                if (patch.fadeInTime != null && patch.fadeInTime > effectiveLength + 1e-6) {
+                    return fail(400, "bad_request", "fadeInTime " + patch.fadeInTime
+                            + " exceeds event " + idx + " lengthBeats " + effectiveLength);
+                }
+                if (patch.fadeOutTime != null && patch.fadeOutTime > effectiveLength + 1e-6) {
+                    return fail(400, "bad_request", "fadeOutTime " + patch.fadeOutTime
+                            + " exceeds event " + idx + " lengthBeats " + effectiveLength);
+                }
+                if (fadeIn + fadeOut > effectiveLength + 1e-6) {
+                    return fail(400, "bad_request", "fadeInTime + fadeOutTime (" + (fadeIn + fadeOut)
+                            + ") exceeds event " + idx + " lengthBeats " + effectiveLength);
+                }
+            }
+
+            if (patch.lengthBeats != null) {
+                String mode = effectiveMode(event, patch, false);
+                if (!"RAW".equalsIgnoreCase(mode)) {
+                    double maxLength = maxLengthBeats(event, patch);
+                    if (Double.isFinite(maxLength) && patch.lengthBeats > maxLength + 0.05) {
+                        return fail(400, "bad_request", "lengthBeats " + patch.lengthBeats
+                                + " exceeds event " + idx + " available length " + maxLength
+                                + " at its source duration/tempo");
+                    }
+                }
+            }
+
+            if (patch.sampleStopTime != null) {
+                double sourceDuration = finiteOr(event.get("sourceDuration"), Double.NaN);
+                if (Double.isFinite(sourceDuration) && patch.sampleStopTime > sourceDuration + 1e-6) {
+                    return fail(400, "bad_request", "sampleStopTime " + patch.sampleStopTime
+                            + " exceeds event " + idx + " sourceDuration " + sourceDuration);
+                }
+            }
+        }
+        return null;
+    }
+
+    private static double effectiveLengthBeats(Map<String, Object> event, Patch patch) {
+        if (patch.lengthBeats != null) return patch.lengthBeats;
+        double length = finiteOr(event.get("lengthBeats"), Double.NaN);
+        if (patch.hasTempo && patch.keepEnd) {
+            double startSec = finiteOr(event.get("startSeconds"), Double.NaN);
+            double endSec = finiteOr(event.get("endSeconds"), Double.NaN);
+            if (Double.isFinite(startSec) && Double.isFinite(endSec) && endSec > startSec) {
+                return (endSec - startSec) * patch.tempo / 60.0;
+            }
+        }
+        return length;
+    }
+
+    private static double maxLengthBeats(Map<String, Object> event, Patch patch) {
+        double tempo = finiteOr(event.get("tempo"), Double.NaN);
+        double sourceDuration = finiteOr(event.get("sourceDuration"), Double.NaN);
+        if (!Double.isFinite(tempo) || tempo <= 0.0 || !Double.isFinite(sourceDuration)) {
+            return Double.NaN;
+        }
+        if (patch.contentStartBeat != null) {
+            double startSec = patch.contentStartBeat * 60.0 / tempo;
+            double remaining = Math.max(0.0, sourceDuration - startSec);
+            return remaining * tempo / 60.0;
+        }
+        double length = finiteOr(event.get("lengthBeats"), Double.NaN);
+        double startSec = finiteOr(event.get("startSeconds"), 0.0);
+        double endSec = finiteOr(event.get("endSeconds"), startSec);
+        double consumedEnd = Math.max(startSec, endSec);
+        double extraSec = Math.max(0.0, sourceDuration - consumedEnd);
+        if (!Double.isFinite(length)) return Double.NaN;
+        return length + extraSec * tempo / 60.0;
+    }
+
+    private static String effectiveMode(Map<String, Object> event, Patch patch, boolean applied) {
+        String mode;
+        if (!applied && patch != null && patch.mode != null) {
+            mode = patch.mode.trim().toUpperCase(java.util.Locale.ROOT);
+        } else {
+            Object value = event.get("mode");
+            mode = value == null ? null : String.valueOf(value);
+        }
+        if (!applied && patch != null && patch.hasTempo && "RAW".equalsIgnoreCase(mode)) {
+            return "STRETCH";
+        }
+        return mode;
+    }
+
+    private static List<Map<String, Object>> modeWarnings(
+            List<Map<String, Object>> events,
+            List<Integer> selected,
+            Patch patch,
+            boolean applied) {
+        List<Map<String, Object>> warnings = new ArrayList<>();
+        if (patch == null) return warnings;
+        List<String> trimFields = new ArrayList<>();
+        if (patch.sampleStopTime != null) trimFields.add("sampleStopTime");
+        if (patch.sampleStopFadeTime != null) trimFields.add("sampleStopFadeTime");
+        List<String> warpFields = new ArrayList<>();
+        if (patch.preserveFormants != null) warpFields.add("preserveFormants");
+        if (patch.preserveTransientsMode != null) warpFields.add("preserveTransientsMode");
+        if (patch.transientRate != null) warpFields.add("transientRate");
+        if (patch.warpGrainSize != null) warpFields.add("warpGrainSize");
+        if (patch.warpTailMode != null) warpFields.add("warpTailMode");
+        if (patch.previewOnsets != null) warpFields.add("previewOnsets");
+        if (patch.onsetThreshold != null) warpFields.add("onsetThreshold");
+        if (patch.formantEnvelopeResolution != null) warpFields.add("formantEnvelopeResolution");
+        if (trimFields.isEmpty() && warpFields.isEmpty()) return warnings;
+        for (int idx : selected) {
+            if (idx < 0 || idx >= events.size()) continue;
+            Map<String, Object> event = events.get(idx);
+            String mode = effectiveMode(event, patch, applied);
+            if (mode == null || mode.isEmpty()) continue;
+            boolean raw = "RAW".equalsIgnoreCase(mode);
+            if (raw && !warpFields.isEmpty()) {
+                warnings.add(inactiveFieldWarning(idx, mode, warpFields,
+                        "warp/formant options apply only to stretch modes; event mode is RAW"));
+            }
+            if (!raw && !trimFields.isEmpty()) {
+                warnings.add(inactiveFieldWarning(idx, mode, trimFields,
+                        "sampleStopTime/sampleStopFadeTime apply only in RAW mode; event mode is " + mode));
+            }
+        }
+        return warnings;
+    }
+
+    private static Map<String, Object> inactiveFieldWarning(
+            int eventIndex, String mode, List<String> fields, String message) {
+        Map<String, Object> warning = new LinkedHashMap<>();
+        warning.put("eventIndex", eventIndex);
+        warning.put("code", "field_inactive_in_mode");
+        warning.put("fields", fields);
+        warning.put("mode", mode);
+        warning.put("message", message);
+        return warning;
+    }
+
+    private static double gainStoredFromDb(double gainDb) {
+        double linear = Math.pow(10.0, gainDb / 20.0);
+        return Math.cbrt(linear);
+    }
+
+    /**
+     * Replace an event expression curve with a single constant point at the
+     * event's content start. The stored value is the expression's domain value
+     * (semitones for transpose, pan in -1..1, cube-root linear gain for amplitude).
+     */
+    private static void setExpressionConstant(Object wvq, Object event, String name, double domainValue) throws Exception {
+        Object lane = call(wvq, "v3W", name, true);
+        List<?> existing = new ArrayList<>(asList(call(lane, "eU_")));
+        for (Object point : existing) {
+            call(lane, "vyf", point, false);
+        }
+        Object range = call(lane, "MZO");
+        double normalized = ((Number) call(range, "vyf", domainValue)).doubleValue();
+        double atBeat = finiteOr(callOptional(event, "n3U"), 0.0);
+        Object point = call(lane, "v3W", atBeat, normalized, 0.0, (Object) null);
+        call(lane, "vyf", point, true, true);
+    }
+
+    private static boolean hasOtherEdits(Patch p) {
+        return p.mode != null || p.reverse != null || p.startBeat != null || p.lengthBeats != null
+                || p.contentStartBeat != null || p.sampleStopTime != null || p.sampleStopFadeTime != null
+                || p.fadeInTime != null || p.fadeOutTime != null || p.fadeInShape != null
+                || p.fadeOutShape != null || p.fadeInCenterGain != null || p.fadeOutCenterGain != null
+                || p.fadeInCurveExponent != null || p.fadeOutCurveExponent != null
+                || p.repeatCrossfade != null || p.preserveFormants != null || p.previewOnsets != null
+                || p.preserveTransientsMode != null || p.transientRate != null
+                || p.warpGrainSize != null || p.warpTailMode != null || p.onsetThreshold != null
+                || p.formantEnvelopeResolution != null || p.gainDb != null || p.transpose != null
+                || p.pan != null;
+    }
+
+    private static boolean hasMultiWarpCollapse(List<Map<String, Object>> events, List<Integer> selected) {
+        for (int idx : selected) {
+            if (idx < 0 || idx >= events.size()) continue;
+            Object wp = events.get(idx).get("warpPoints");
+            if (wp instanceof Number n && n.intValue() > 2) return true;
+        }
+        return false;
+    }
+
+    private static boolean isTempoVerified(List<Map<String, Object>> events, List<Integer> selected, double targetTempo) {
+        if (selected.isEmpty() || events.isEmpty()) return false;
+        for (int idx : selected) {
+            if (idx < 0 || idx >= events.size()) return false;
+            Map<String, Object> event = events.get(idx);
+            Object tempo = event.get("tempo");
+            if (!(tempo instanceof Number) || !Double.isFinite(((Number) tempo).doubleValue())) return false;
+            if (Math.abs(((Number) tempo).doubleValue() - targetTempo) > 0.05) return false;
+            if (Boolean.TRUE.equals(event.get("raw"))) return false;
+        }
+        return true;
+    }
+
+    private static boolean verifyPatch(List<Map<String, Object>> after, List<Integer> selected, Patch p) {
+        if (selected.isEmpty() || after.isEmpty()) return false;
+        for (int idx : selected) {
+            if (idx < 0 || idx >= after.size()) return false;
+            Map<String, Object> e = after.get(idx);
+            if (p.hasTempo) {
+                if (!close(e.get("tempo"), p.tempo, 0.05)) return false;
+                if (p.keepEnd) {
+                    // Set Event Tempo preserves the audio end; length may change.
+                }
+                if (Boolean.TRUE.equals(e.get("raw"))) return false;
+            }
+            if (p.mode != null && !p.mode.equalsIgnoreCase(String.valueOf(e.get("mode")))) return false;
+            if (p.reverse != null && !p.reverse.equals(e.get("reverse"))) return false;
+            if (p.startBeat != null && !close(e.get("startBeat"), p.startBeat, 0.01)) return false;
+            if (p.lengthBeats != null && !close(e.get("lengthBeats"), p.lengthBeats, 0.05)) return false;
+            if (p.contentStartBeat != null && !close(e.get("contentStartBeat"), p.contentStartBeat, 0.05)) return false;
+            if (p.sampleStopTime != null && !close(e.get("sampleStopTime"), p.sampleStopTime, 0.01)) return false;
+            if (p.sampleStopFadeTime != null && !close(e.get("sampleStopFadeTime"), p.sampleStopFadeTime, 0.01)) return false;
+            if (p.fadeInTime != null && !close(e.get("fadeInTime"), p.fadeInTime, 0.01)) return false;
+            if (p.fadeOutTime != null && !close(e.get("fadeOutTime"), p.fadeOutTime, 0.01)) return false;
+            if (p.fadeInShape != null && !p.fadeInShape.equalsIgnoreCase(String.valueOf(e.get("fadeInShape")))) return false;
+            if (p.fadeOutShape != null && !p.fadeOutShape.equalsIgnoreCase(String.valueOf(e.get("fadeOutShape")))) return false;
+            if (p.fadeInCenterGain != null && !close(e.get("fadeInCenterGain"), p.fadeInCenterGain, 0.01)) return false;
+            if (p.fadeOutCenterGain != null && !close(e.get("fadeOutCenterGain"), p.fadeOutCenterGain, 0.01)) return false;
+            if (p.fadeInCurveExponent != null && !close(e.get("fadeInCurveExponent"), p.fadeInCurveExponent, 0.01)) return false;
+            if (p.fadeOutCurveExponent != null && !close(e.get("fadeOutCurveExponent"), p.fadeOutCurveExponent, 0.01)) return false;
+            if (p.repeatCrossfade != null && !close(e.get("repeatCrossfade"), p.repeatCrossfade, 0.01)) return false;
+            if (p.preserveFormants != null && !p.preserveFormants.equals(e.get("preserveFormants"))) return false;
+            if (p.previewOnsets != null && !p.previewOnsets.equals(e.get("previewOnsets"))) return false;
+            if (p.preserveTransientsMode != null && !p.preserveTransientsMode.equalsIgnoreCase(String.valueOf(e.get("preserveTransientsMode")))) return false;
+            if (p.transientRate != null && !p.transientRate.equalsIgnoreCase(String.valueOf(e.get("transientRate")))) return false;
+            if (p.warpGrainSize != null && !p.warpGrainSize.equalsIgnoreCase(String.valueOf(e.get("warpGrainSize")))) return false;
+            if (p.warpTailMode != null && !p.warpTailMode.equalsIgnoreCase(String.valueOf(e.get("warpTailMode")))) return false;
+            if (p.onsetThreshold != null && !close(e.get("onsetThreshold"), p.onsetThreshold, 0.01)) return false;
+            if (p.formantEnvelopeResolution != null
+                    && !close(e.get("formantEnvelopeResolution"), p.formantEnvelopeResolution, 0.5)) return false;
+            if (p.gainDb != null && !close(e.get("gainDb"), p.gainDb, 0.05)) return false;
+            if (p.transpose != null && !close(e.get("transpose"), p.transpose, 0.05)) return false;
+            if (p.pan != null && !close(e.get("pan"), p.pan, 0.05)) return false;
+        }
+        return true;
+    }
+
+    private static boolean close(Object value, double expected, double tolerance) {
+        if (!(value instanceof Number)) return false;
+        double actual = ((Number) value).doubleValue();
+        return Double.isFinite(actual) && Math.abs(actual - expected) <= tolerance;
+    }
+
+    private static Patch parsePatch(Map<String, Object> req) {
+        Patch p = new Patch();
+        if (has(req, "tempo")) {
+            p.hasTempo = true;
+            p.tempo = doubleField(req, "tempo", Double.NaN);
+        }
+        p.keepEnd = boolField(req, "keepEnd", true);
+        p.mode = stringField(req, "mode", null);
+        p.reverse = boolFieldOrNull(req, "reverse");
+        p.startBeat = doubleFieldOrNull(req, "startBeat");
+        p.lengthBeats = doubleFieldOrNull(req, "lengthBeats");
+        p.contentStartBeat = doubleFieldOrNull(req, "contentStartBeat");
+        p.sampleStopTime = doubleFieldOrNull(req, "sampleStopTime");
+        p.sampleStopFadeTime = doubleFieldOrNull(req, "sampleStopFadeTime");
+        p.fadeInTime = doubleFieldOrNull(req, "fadeInTime");
+        p.fadeOutTime = doubleFieldOrNull(req, "fadeOutTime");
+        p.fadeInShape = stringField(req, "fadeInShape", null);
+        p.fadeOutShape = stringField(req, "fadeOutShape", null);
+        p.fadeInCenterGain = doubleFieldOrNull(req, "fadeInCenterGain");
+        p.fadeOutCenterGain = doubleFieldOrNull(req, "fadeOutCenterGain");
+        p.fadeInCurveExponent = doubleFieldOrNull(req, "fadeInCurveExponent");
+        p.fadeOutCurveExponent = doubleFieldOrNull(req, "fadeOutCurveExponent");
+        p.repeatCrossfade = doubleFieldOrNull(req, "repeatCrossfade");
+        p.preserveFormants = boolFieldOrNull(req, "preserveFormants");
+        p.previewOnsets = boolFieldOrNull(req, "previewOnsets");
+        p.preserveTransientsMode = stringField(req, "preserveTransientsMode", null);
+        p.transientRate = stringField(req, "transientRate", null);
+        p.warpGrainSize = stringField(req, "warpGrainSize", null);
+        p.warpTailMode = stringField(req, "warpTailMode", null);
+        p.onsetThreshold = doubleFieldOrNull(req, "onsetThreshold");
+        p.formantEnvelopeResolution = intFieldOrNull(req, "formantEnvelopeResolution");
+        p.gainDb = doubleFieldOrNull(req, "gainDb");
+        p.transpose = doubleFieldOrNull(req, "transpose");
+        p.pan = doubleFieldOrNull(req, "pan");
+        return p;
+    }
+
+    private static Object enumValue(ClassLoader loader, String className, String name) throws Exception {
+        if (name == null) return null;
+        Class<?> c = Class.forName(className, false, loader);
+        try {
+            @SuppressWarnings({"unchecked", "rawtypes"})
+            Object value = Enum.valueOf((Class) c, name.trim().toUpperCase(java.util.Locale.ROOT));
+            return value;
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("unsupported " + className + " value '" + name + "'");
+        }
+    }
+
+    private static String enumName(Object value) {
+        if (value == null) return null;
+        if (value instanceof Enum<?> e) return e.name();
+        return String.valueOf(value);
+    }
+
+    private static String response(
+            boolean ok,
+            boolean arranger,
+            String clipClass,
+            boolean apply,
+            double tempo,
+            boolean keepEnd,
+            Object[] undo,
+            List<Map<String, Object>> before,
+            List<Map<String, Object>> after,
+            boolean verified) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("{\"ok\":").append(ok);
+        sb.append(",\"target\":").append(Json.quote(arranger ? "arranger_cursor" : "launcher"));
+        sb.append(",\"clipClass\":").append(Json.quote(clipClass));
+        sb.append(",\"apply\":").append(apply);
+        if (apply) {
+            sb.append(",\"requestedTempo\":").append(Double.isFinite(tempo) ? tempo : "null");
+            sb.append(",\"keepEnd\":").append(keepEnd);
+            if (undo != null) {
+                sb.append(",\"undo\":{\"label\":").append(Json.quote(String.valueOf(undo[0])))
+                        .append(",\"started\":").append(undo[1])
+                        .append(",\"committed\":").append(undo[2]).append('}');
+            }
+            sb.append(",\"verified\":").append(verified);
+        }
+        sb.append(",\"before\":").append(eventsJson(before));
+        if (apply) sb.append(",\"after\":").append(eventsJson(after));
+        sb.append('}');
+        return sb.toString();
+    }
+
+    private static String eventsResponse(
+            boolean ok,
+            boolean arranger,
+            String clipClass,
+            boolean apply,
+            String label,
+            List<Integer> selected,
+            Patch patch,
+            Object[] undo,
+            List<Map<String, Object>> before,
+            List<Map<String, Object>> after,
+            boolean verified,
+            List<Map<String, Object>> warnings) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("{\"ok\":").append(ok);
+        sb.append(",\"target\":").append(Json.quote(arranger ? "arranger_cursor" : "launcher"));
+        sb.append(",\"clipClass\":").append(Json.quote(clipClass));
+        sb.append(",\"apply\":").append(apply);
+        sb.append(",\"eventIndexes\":").append(selected);
+        if (apply) {
+            if (patch.hasTempo) {
+                sb.append(",\"requestedTempo\":").append(Double.isFinite(patch.tempo) ? patch.tempo : "null");
+                sb.append(",\"keepEnd\":").append(patch.keepEnd);
+            }
+            if (undo != null) {
+                sb.append(",\"undo\":{\"label\":").append(Json.quote(String.valueOf(undo[0])))
+                        .append(",\"started\":").append(undo[1])
+                        .append(",\"committed\":").append(undo[2]).append('}');
+            }
+            sb.append(",\"verified\":").append(verified);
+        }
+        sb.append(",\"warnings\":").append(jsonValue(warnings == null ? List.of() : warnings));
+        sb.append(",\"before\":").append(eventsJson(before));
+        if (apply) sb.append(",\"after\":").append(eventsJson(after));
+        sb.append('}');
+        return sb.toString();
+    }
+
+    private static String eventsJson(List<Map<String, Object>> events) {
+        StringBuilder sb = new StringBuilder("[");
+        for (int i = 0; i < events.size(); i++) {
+            if (i > 0) sb.append(',');
+            Map<String, Object> e = events.get(i);
+            sb.append('{');
+            boolean first = true;
+            for (Map.Entry<String, Object> entry : e.entrySet()) {
+                if (!first) sb.append(',');
+                first = false;
+                sb.append(Json.quote(entry.getKey())).append(':').append(jsonValue(entry.getValue()));
+            }
+            sb.append('}');
+        }
+        return sb.append(']').toString();
+    }
+
+    private static String jsonValue(Object value) {
+        if (value == null) return "null";
+        if (value instanceof Boolean || value instanceof String) {
+            return value instanceof Boolean ? value.toString() : Json.quote((String) value);
+        }
+        if (value instanceof Number n) {
+            double d = n.doubleValue();
+            return Double.isFinite(d) ? n.toString() : "null";
+        }
+        if (value instanceof Enum<?> e) return Json.quote(e.name());
+        if (value instanceof Map<?, ?> map) {
+            StringBuilder sb = new StringBuilder("{");
+            boolean first = true;
+            for (Map.Entry<?, ?> entry : map.entrySet()) {
+                if (!first) sb.append(',');
+                first = false;
+                sb.append(Json.quote(String.valueOf(entry.getKey()))).append(':').append(jsonValue(entry.getValue()));
+            }
+            return sb.append('}').toString();
+        }
+        if (value instanceof Iterable<?> it) {
+            StringBuilder sb = new StringBuilder("[");
+            boolean first = true;
+            for (Object item : it) {
+                if (!first) sb.append(',');
+                first = false;
+                sb.append(jsonValue(item));
+            }
+            return sb.append(']').toString();
+        }
+        return Json.quote(String.valueOf(value));
+    }
+
+    private static Result fail(int status, String code, String message) {
+        return new Result(status, "{\"ok\":false,\"error\":" + Json.quote(code)
+                + ",\"message\":" + Json.quote(message) + "}");
+    }
+
+    private static Object findField(Object target, String name) {
+        if (target == null) return null;
+        for (Class<?> c = target.getClass(); c != null; c = c.getSuperclass()) {
+            try {
+                Field f = c.getDeclaredField(name);
+                f.setAccessible(true);
+                return f.get(target);
+            } catch (NoSuchFieldException ignored) {
+                // keep walking
+            } catch (Throwable t) {
+                return null;
+            }
+        }
+        return null;
+    }
+
+    private static Object callOptional(Object target, String name, Object... args) {
+        try {
+            return call(target, name, args);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static Object call(Object target, String name, Object... args) throws Exception {
+        if (target == null) throw new NullPointerException("target is null for " + name);
+        Method m = findMethod(target.getClass(), name, args);
+        if (m == null) throw new NoSuchMethodException(target.getClass().getName() + "." + name + "/" + args.length);
+        m.setAccessible(true);
+        return m.invoke(target, args);
+    }
+
+    private static Method findMethod(Class<?> start, String name, Object... args) {
+        Method best = null;
+        int bestScore = Integer.MAX_VALUE;
+        for (Class<?> c = start; c != null; c = c.getSuperclass()) {
+            for (Method m : c.getDeclaredMethods()) {
+                if (!m.getName().equals(name) || m.getParameterCount() != args.length) continue;
+                int score = score(m.getParameterTypes(), args);
+                if (score >= 0 && score < bestScore) {
+                    best = m;
+                    bestScore = score;
+                }
+            }
+        }
+        if (best != null) return best;
+        for (Method m : start.getMethods()) {
+            if (!m.getName().equals(name) || m.getParameterCount() != args.length) continue;
+            int score = score(m.getParameterTypes(), args);
+            if (score >= 0 && score < bestScore) {
+                best = m;
+                bestScore = score;
+            }
+        }
+        return best;
+    }
+
+    private static int score(Class<?>[] paramTypes, Object[] args) {
+        int total = 0;
+        for (int i = 0; i < paramTypes.length; i++) {
+            Class<?> p = paramTypes[i];
+            Object a = args[i];
+            if (a == null) {
+                if (p.isPrimitive()) return -1;
+                total += 2;
+                continue;
+            }
+            Class<?> aClass = a.getClass();
+            if (p.equals(aClass)) {
+                // exact reference match
+            } else if (p.isInstance(a)) {
+                total += 1;
+            } else if (p.isPrimitive() && wrapper(p).equals(aClass)) {
+                // exact primitive match
+            } else if (p.isPrimitive() && a instanceof Number && isNumeric(p)) {
+                total += 2;
+            } else {
+                return -1;
+            }
+        }
+        return total;
+    }
+
+    private static Class<?> wrapper(Class<?> primitive) {
+        if (primitive == boolean.class) return Boolean.class;
+        if (primitive == byte.class) return Byte.class;
+        if (primitive == short.class) return Short.class;
+        if (primitive == int.class) return Integer.class;
+        if (primitive == long.class) return Long.class;
+        if (primitive == float.class) return Float.class;
+        if (primitive == double.class) return Double.class;
+        if (primitive == char.class) return Character.class;
+        return primitive;
+    }
+
+    private static boolean isNumeric(Class<?> p) {
+        return p == byte.class || p == short.class || p == int.class || p == long.class
+                || p == float.class || p == double.class;
+    }
+
+    private static List<?> asList(Object value) {
+        if (value instanceof List<?> list) return list;
+        if (value instanceof Iterable<?> it) {
+            List<Object> out = new ArrayList<>();
+            for (Object o : it) out.add(o);
+            return out;
+        }
+        throw new IllegalArgumentException("expected List, got " + (value == null ? "null" : value.getClass().getName()));
+    }
+
+    private static double number(Object target, String name) throws Exception {
+        Object v = call(target, name);
+        return v instanceof Number n ? n.doubleValue() : Double.NaN;
+    }
+
+    private static double finiteOr(Object value, double fallback) {
+        if (value instanceof Number n && Double.isFinite(n.doubleValue())) return n.doubleValue();
+        return fallback;
+    }
+
+    private static Integer intOrNull(Object value) {
+        if (value instanceof Number n) return n.intValue();
+        return null;
+    }
+
+    private static boolean has(Map<String, Object> m, String key) {
+        return m.containsKey(key) && m.get(key) != null;
+    }
+
+    private static String stringField(Map<String, Object> m, String key, String def) {
+        if (!has(m, key)) return def;
+        return String.valueOf(m.get(key));
+    }
+
+    private static double doubleField(Map<String, Object> m, String key, double def) {
+        if (!has(m, key)) return def;
+        Object v = m.get(key);
+        if (v instanceof Number n) return n.doubleValue();
+        return Double.parseDouble(String.valueOf(v).trim());
+    }
+
+    private static Double doubleFieldOrNull(Map<String, Object> m, String key) {
+        if (!has(m, key)) return null;
+        double d = doubleField(m, key, Double.NaN);
+        if (!Double.isFinite(d)) throw new IllegalArgumentException(key + " must be a finite number");
+        return d;
+    }
+
+    private static int intField(Map<String, Object> m, String key, int def) {
+        if (!has(m, key)) return def;
+        Object v = m.get(key);
+        if (v instanceof Number n) return n.intValue();
+        return (int) Math.round(Double.parseDouble(String.valueOf(v).trim()));
+    }
+
+    private static Integer intFieldOrNull(Map<String, Object> m, String key) {
+        if (!has(m, key)) return null;
+        return intField(m, key, 0);
+    }
+
+    private static boolean boolField(Map<String, Object> m, String key, boolean def) {
+        if (!has(m, key)) return def;
+        Object v = m.get(key);
+        if (v instanceof Boolean b) return b;
+        String s = String.valueOf(v).trim();
+        return s.equalsIgnoreCase("true") || s.equals("1") || s.equalsIgnoreCase("yes");
+    }
+
+    private static Boolean boolFieldOrNull(Map<String, Object> m, String key) {
+        if (!has(m, key)) return null;
+        return boolField(m, key, false);
+    }
+}
