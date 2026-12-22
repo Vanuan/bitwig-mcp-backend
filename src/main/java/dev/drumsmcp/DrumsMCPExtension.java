@@ -953,17 +953,14 @@ public final class DrumsMCPExtension extends ControllerExtension {
                 return;
             }
             try {
-                // Bitwig ignores playStop writes while looping is enabled.
-                boolean currentLoop = arrangerClip.isLoopEnabled().get();
-                boolean desiredLoop = setLoopEnabled ? loopEnabledVal : currentLoop;
-                boolean toggleLoopForPlayStop = setPlayStop && desiredLoop;
-                if (toggleLoopForPlayStop) arrangerClip.isLoopEnabled().set(false);
+                // Align with /v1/5.2/clip/container: apply loopEnabled first, never
+                // temporarily toggle looping, and let readback warnings report a
+                // playStop ignored while looping stays enabled.
+                if (setLoopEnabled) arrangerClip.isLoopEnabled().set(loopEnabledVal);
                 if (setLoopStart) arrangerClip.getLoopStart().set(loopStartVal);
                 if (setLoopLength) arrangerClip.getLoopLength().set(loopLengthVal);
                 if (setPlayStart) arrangerClip.getPlayStart().set(playStartVal);
                 if (setPlayStop) arrangerClip.getPlayStop().set(playStopVal);
-                if (setLoopEnabled) arrangerClip.isLoopEnabled().set(loopEnabledVal);
-                else if (toggleLoopForPlayStop) arrangerClip.isLoopEnabled().set(currentLoop);
                 if (setName) arrangerClip.setName(nameVal);
             } catch (Throwable t) {
                 p.fail(t);
@@ -993,7 +990,7 @@ public final class DrumsMCPExtension extends ControllerExtension {
                     }
                     if (setPlayStop && !closeBeats(aPlayStop, playStopVal)) {
                         verified = false;
-                        warnings.add("playStop not applied: requested " + playStopVal + ", actual " + aPlayStop);
+                        warnings.add("playStop not applied (Bitwig ignores playStop while loopEnabled=true): requested " + playStopVal + ", actual " + aPlayStop);
                     }
                     if (setLoopEnabled && aLoopEnabled != loopEnabledVal) {
                         verified = false;
@@ -2623,18 +2620,15 @@ public final class DrumsMCPExtension extends ControllerExtension {
                     return;
                 }
                 try {
-                    // Bitwig ignores playStop writes while loop playback is enabled, so
-                    // temporarily disable looping when a caller explicitly sets playStop.
-                    boolean currentLoop = cursorClip.isLoopEnabled().get();
-                    boolean desiredLoop = setLoopEnabled ? loopEnabledVal : currentLoop;
-                    boolean toggleLoopForPlayStop = setPlayStop && desiredLoop;
-                    if (toggleLoopForPlayStop) cursorClip.isLoopEnabled().set(false);
+                    // Apply loopEnabled first so a caller disabling looping can then set
+                    // playStop. Never temporarily toggle looping: that risks multiple undo
+                    // steps and lets live playback escape the loop. When looping remains
+                    // enabled, Bitwig ignores playStop and the readback warning reports it.
+                    if (setLoopEnabled) cursorClip.isLoopEnabled().set(loopEnabledVal);
                     if (setLoopStart) cursorClip.getLoopStart().set(loopStartVal);
                     if (setLoopLength) cursorClip.getLoopLength().set(loopLengthVal);
                     if (setPlayStart) cursorClip.getPlayStart().set(playStartVal);
                     if (setPlayStop) cursorClip.getPlayStop().set(playStopVal);
-                    if (setLoopEnabled) cursorClip.isLoopEnabled().set(loopEnabledVal);
-                    else if (toggleLoopForPlayStop) cursorClip.isLoopEnabled().set(currentLoop);
                     if (setName) cursorClip.setName(nameVal);
                 } catch (Throwable t) {
                     p.fail(t);
@@ -2664,7 +2658,7 @@ public final class DrumsMCPExtension extends ControllerExtension {
                         }
                         if (setPlayStop && !closeBeats(aPlayStop, playStopVal)) {
                             verified = false;
-                            warnings.add("playStop not applied: requested " + playStopVal + ", actual " + aPlayStop);
+                            warnings.add("playStop not applied (Bitwig ignores playStop while loopEnabled=true): requested " + playStopVal + ", actual " + aPlayStop);
                         }
                         if (setLoopEnabled && aLoopEnabled != loopEnabledVal) {
                             verified = false;
