@@ -417,6 +417,431 @@ final class AudioEventReflection {
         }
     }
 
+    private static final class ContainerPatch {
+        Double startBeat;
+        Double lengthBeats;
+        Double endBeat;
+        Double playStart;
+        Double playStop;
+        Double loopStart;
+        Double loopLength;
+        Boolean loopEnabled;
+        String name;
+        boolean hasName;
+        boolean allowOverlap;
+
+        boolean hasAny() {
+            return startBeat != null || lengthBeats != null || endBeat != null
+                    || playStart != null || playStop != null
+                    || loopStart != null || loopLength != null
+                    || loopEnabled != null || hasName;
+        }
+    }
+
+    private static ContainerPatch parseContainerPatch(Map<String, Object> req) {
+        ContainerPatch p = new ContainerPatch();
+        if (has(req, "startBeat")) p.startBeat = doubleFieldOrNull(req, "startBeat");
+        if (has(req, "lengthBeats")) p.lengthBeats = doubleFieldOrNull(req, "lengthBeats");
+        if (has(req, "endBeat")) p.endBeat = doubleFieldOrNull(req, "endBeat");
+        if (has(req, "playStart")) p.playStart = doubleFieldOrNull(req, "playStart");
+        if (has(req, "playStop")) p.playStop = doubleFieldOrNull(req, "playStop");
+        if (has(req, "loopStart")) p.loopStart = doubleFieldOrNull(req, "loopStart");
+        if (has(req, "loopLength")) p.loopLength = doubleFieldOrNull(req, "loopLength");
+        if (has(req, "loopEnabled")) p.loopEnabled = boolFieldOrNull(req, "loopEnabled");
+        if (has(req, "name")) {
+            p.hasName = true;
+            p.name = stringField(req, "name", "");
+        }
+        p.allowOverlap = boolField(req, "allowOverlap", false);
+        return p;
+    }
+
+    private static void validateContainerPatch(ContainerPatch p) {
+        if (p.startBeat != null && (!Double.isFinite(p.startBeat) || p.startBeat < 0.0)) {
+            throw new IllegalArgumentException("startBeat must be a finite number >= 0");
+        }
+        if (p.lengthBeats != null && (!Double.isFinite(p.lengthBeats) || p.lengthBeats <= 0.0)) {
+            throw new IllegalArgumentException("lengthBeats must be a finite number > 0");
+        }
+        if (p.endBeat != null && (!Double.isFinite(p.endBeat) || p.endBeat <= 0.0)) {
+            throw new IllegalArgumentException("endBeat must be a finite number > 0");
+        }
+        if (p.lengthBeats != null && p.endBeat != null) {
+            throw new IllegalArgumentException("lengthBeats and endBeat are mutually exclusive");
+        }
+        if (p.playStart != null && (!Double.isFinite(p.playStart) || p.playStart < 0.0)) {
+            throw new IllegalArgumentException("playStart must be a finite number >= 0");
+        }
+        if (p.playStop != null && (!Double.isFinite(p.playStop) || p.playStop <= 0.0)) {
+            throw new IllegalArgumentException("playStop must be a finite number > 0");
+        }
+        if (p.loopStart != null && (!Double.isFinite(p.loopStart) || p.loopStart < 0.0)) {
+            throw new IllegalArgumentException("loopStart must be a finite number >= 0");
+        }
+        if (p.loopLength != null && (!Double.isFinite(p.loopLength) || p.loopLength <= 0.0)) {
+            throw new IllegalArgumentException("loopLength must be a finite number > 0");
+        }
+    }
+
+    private static Map<String, Object> readContainer(Object clip) throws Exception {
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("clipClass", clip.getClass().getSimpleName());
+        boolean audio = callOptional(clip, "d3I") != null;
+        row.put("audio", audio);
+        String name = clipName(clip);
+        double startBeat = finiteOr(callOptional(clip, "nCr"), Double.NaN);
+        double endBeat = finiteOr(callOptional(clip, "Rlz"), Double.NaN);
+        double lengthBeats = finiteOr(callOptional(clip, "JZG"), Double.NaN);
+        double playStart = finiteOr(callOptional(clip, "vPP"), Double.NaN);
+        double playStop = finiteOr(callOptional(clip, "Vk"), Double.NaN);
+        double loopStart = Double.NaN;
+        double loopEnd = Double.NaN;
+        double loopLength = Double.NaN;
+        Boolean loopEnabled = null;
+        try {
+            Object loop = clipLoopRegion(clip);
+            loopStart = finiteOr(callOptional(loop, "nCr"), Double.NaN);
+            loopEnd = finiteOr(callOptional(loop, "Rlz"), Double.NaN);
+            loopLength = finiteOr(callOptional(loop, "JZG"), Double.NaN);
+            loopEnabled = Boolean.TRUE.equals(callOptional(clipIon(clip), "mvt"));
+        } catch (Throwable ignored) {
+            // best effort for non-standard clip classes
+        }
+        String sampleName = "";
+        String displayName = name;
+        Integer eventCount = null;
+        Object tempo = null;
+        Object mode = null;
+        Object warpPoints = null;
+        if (audio) {
+            try {
+                List<Map<String, Object>> events = readEvents(clip);
+                eventCount = events.size();
+                if (!events.isEmpty()) {
+                    Map<String, Object> first = events.get(0);
+                    Object sn = first.get("sampleName");
+                    sampleName = sn == null ? "" : String.valueOf(sn);
+                    tempo = first.get("tempo");
+                    mode = first.get("mode");
+                    warpPoints = first.get("warpPoints");
+                }
+            } catch (Throwable ignored) {
+                // best effort
+            }
+        }
+        if (displayName == null || displayName.isBlank()) displayName = sampleName;
+        row.put("name", name);
+        row.put("sampleName", sampleName);
+        row.put("displayName", displayName);
+        row.put("startBeat", startBeat);
+        row.put("endBeat", endBeat);
+        row.put("lengthBeats", lengthBeats);
+        row.put("playStartBeat", playStart);
+        row.put("playStopBeat", playStop);
+        row.put("loopStartBeat", loopStart);
+        row.put("loopEndBeat", loopEnd);
+        row.put("loopLengthBeats", loopLength);
+        row.put("loopEnabled", loopEnabled);
+        if (audio) {
+            row.put("eventCount", eventCount);
+            row.put("tempo", tempo);
+            row.put("mode", mode);
+            row.put("warpPoints", warpPoints);
+        }
+        return row;
+    }
+
+    private static Result checkOverlap(Target target, Object self, double newStart, double newEnd) throws Exception {
+        if (target.arrangerClipIndex < 0 || target.arrangerTrackTarget == null) return null;
+        List<Object> siblings = arrangerClipsForTrack(target.arrangerTrackTarget);
+        List<String> hits = new ArrayList<>();
+        for (int i = 0; i < siblings.size(); i++) {
+            Object sibling = siblings.get(i);
+            if (sibling == self) continue;
+            double sStart = finiteOr(callOptional(sibling, "nCr"), Double.NaN);
+            double sEnd = finiteOr(callOptional(sibling, "Rlz"), Double.NaN);
+            if (!Double.isFinite(sStart) || !Double.isFinite(sEnd)) continue;
+            if (newStart < sEnd - 1e-6 && newEnd > sStart + 1e-6) {
+                hits.add("clipIndex " + i + " (" + clipName(sibling) + ") ["
+                        + sStart + ", " + sEnd + "]");
+            }
+        }
+        if (!hits.isEmpty()) {
+            return fail(409, "clip_overlap",
+                    "target range [" + newStart + ", " + newEnd + "] overlaps sibling clip(s): "
+                            + String.join(", ", hits) + "; pass allowOverlap=true to override");
+        }
+        return null;
+    }
+
+    private static Map<String, Object> containerWarning(String field, Object requested, Object actual) {
+        Map<String, Object> w = new LinkedHashMap<>();
+        w.put("code", "field_not_applied");
+        w.put("field", field);
+        w.put("requested", requested);
+        w.put("actual", actual);
+        return w;
+    }
+
+    private static int refreshedClipIndex(Target target, Object clip) {
+        if (target.arrangerClipIndex < 0 || target.arrangerTrackTarget == null) {
+            return target.arrangerClipIndex;
+        }
+        try {
+            List<Object> siblings = arrangerClipsForTrack(target.arrangerTrackTarget);
+            for (int i = 0; i < siblings.size(); i++) {
+                if (siblings.get(i) == clip) return i;
+            }
+        } catch (Throwable ignored) {
+            // keep original
+        }
+        return target.arrangerClipIndex;
+    }
+
+    private static String targetKind(Target target) {
+        if (target.arrangerSelected) return "arranger_cursor";
+        if (target.arrangerClipIndex >= 0) return "arranger_clip";
+        return "launcher";
+    }
+
+    private static String containerReadResponse(Target target, int clipIndex, Map<String, Object> clip,
+                                                List<Map<String, Object>> warnings) {
+        Map<String, Object> root = new LinkedHashMap<>();
+        root.put("ok", true);
+        root.put("target", targetKind(target));
+        root.put("clipIndex", clipIndex);
+        root.put("clipClass", clip.get("clipClass"));
+        root.put("clip", clip);
+        root.put("warnings", warnings == null ? List.of() : warnings);
+        return jsonValue(root);
+    }
+
+    private static String containerResponse(
+            Target target, int clipIndex, int previousClipIndex, String clipClass,
+            boolean apply, String label, Object[] undo,
+            Map<String, Object> before, Map<String, Object> after,
+            boolean verified, List<Map<String, Object>> warnings) {
+        Map<String, Object> root = new LinkedHashMap<>();
+        root.put("ok", true);
+        root.put("target", targetKind(target));
+        root.put("clipClass", clipClass);
+        root.put("apply", apply);
+        root.put("clipIndex", clipIndex);
+        root.put("previousClipIndex", previousClipIndex);
+        if (apply) {
+            if (undo != null) {
+                Map<String, Object> u = new LinkedHashMap<>();
+                u.put("label", undo[0]);
+                u.put("started", undo[1]);
+                u.put("committed", undo[2]);
+                root.put("undo", u);
+            }
+            root.put("verified", verified);
+            root.put("warnings", warnings == null ? List.of() : warnings);
+        }
+        root.put("before", before);
+        if (apply) root.put("after", after);
+        return jsonValue(root);
+    }
+
+    static Result readContainer(ControllerHost host, Target target) {
+        try {
+            checkGate(host);
+            ClipContext ctx = resolveClip(host, target, false);
+            if (ctx.error != null) return new Result(ctx.error.status, ctx.error.body);
+            Map<String, Object> clip = readContainer(ctx.clip);
+            int idx = refreshedClipIndex(target, ctx.clip);
+            return new Result(200, containerReadResponse(target, idx, clip, List.of()));
+        } catch (GateException e) {
+            return fail(501, "reflection_unavailable", e.getMessage());
+        } catch (IllegalArgumentException e) {
+            return fail(400, "bad_request", e.getMessage());
+        } catch (Throwable t) {
+            return fail(500, "reflection_error", t.getClass().getSimpleName() + ": " + t.getMessage());
+        }
+    }
+
+    static Result executeContainer(
+            ControllerHost host,
+            Target target,
+            boolean apply,
+            Map<String, Object> req) {
+        try {
+            checkGate(host);
+            ContainerPatch patch = parseContainerPatch(req);
+            validateContainerPatch(patch);
+            String label = stringField(req, "label", "Edit Clip Container");
+            if (label == null || label.trim().isEmpty()) label = "Edit Clip Container";
+
+            ClipContext ctx = resolveClip(host, target, false);
+            if (ctx.error != null) return new Result(ctx.error.status, ctx.error.body);
+
+            Map<String, Object> before = readContainer(ctx.clip);
+            List<Map<String, Object>> events = List.of();
+            if (Boolean.TRUE.equals(before.get("audio"))) {
+                try {
+                    events = readEvents(ctx.clip);
+                } catch (Throwable ignored) {
+                    // guards that need events will fail if requested
+                }
+            }
+            Result guard = checkGuards(req, ctx, events);
+            if (guard != null) return guard;
+
+            if (!apply) {
+                int idx = refreshedClipIndex(target, ctx.clip);
+                return new Result(200, containerResponse(target, idx, idx,
+                        String.valueOf(before.get("clipClass")), false, label, null,
+                        before, before, false, List.of()));
+            }
+            if (!patch.hasAny()) {
+                return fail(400, "bad_request", "no editable clip-container fields were provided");
+            }
+
+            double currentStart = finiteOr(before.get("startBeat"), Double.NaN);
+            double currentLength = finiteOr(before.get("lengthBeats"), Double.NaN);
+            double currentEnd = finiteOr(before.get("endBeat"), Double.NaN);
+            if (!Double.isFinite(currentStart) || !Double.isFinite(currentLength)
+                    || !(currentLength > 0.0)) {
+                return fail(500, "reflection_error", "could not read current clip bounds");
+            }
+            double newStart = patch.startBeat != null ? patch.startBeat : currentStart;
+            double newEnd;
+            if (patch.endBeat != null) {
+                newEnd = patch.endBeat;
+            } else if (patch.lengthBeats != null) {
+                newEnd = newStart + patch.lengthBeats;
+            } else if (patch.startBeat != null) {
+                newEnd = newStart + currentLength;
+            } else {
+                newEnd = currentEnd;
+            }
+            double newLength = newEnd - newStart;
+            if (!(newLength > 0.0)) {
+                return fail(400, "bad_request", "effective clip length must be > 0");
+            }
+            boolean moves = patch.startBeat != null || patch.lengthBeats != null || patch.endBeat != null;
+            if (moves && !patch.allowOverlap) {
+                Result overlap = checkOverlap(target, ctx.clip, newStart, newEnd);
+                if (overlap != null) return overlap;
+            }
+
+            ClassLoader loader = ctx.document.getClass().getClassLoader();
+            Class<?> ekeClass = Class.forName("com.bitwig.ramona.core.Eke", false, loader);
+            Class<?> zabClass = Class.forName("com.bitwig.ramona.core.zab", false, loader);
+            Class<?> e1rClass = Class.forName("e1r", false, loader);
+            Class<?> bnpClass = Class.forName("bNp", false, loader);
+            if (!zabClass.isInstance(ctx.document)) {
+                return fail(501, "reflection_unavailable", "document is not a ramona zab context");
+            }
+            Constructor<?> ctor = bnpClass.getDeclaredConstructor(e1rClass);
+            ctor.setAccessible(true);
+            Object eke = ctor.newInstance((Object) null);
+            Method start = ekeClass.getMethod("vyf", zabClass, String.class);
+            Method commit = ekeClass.getMethod("v3W");
+
+            callOptional(ctx.document, "idt");
+            boolean started = Boolean.TRUE.equals(start.invoke(eke, ctx.document, label));
+            if (!started) {
+                return fail(409, "undo_refused", "Bitwig's edit transaction refused to start");
+            }
+
+            boolean committed = false;
+            try {
+                Object ion = clipIon(ctx.clip);
+                Object loop = call(ion, "GgA");
+                if (patch.hasName && patch.name != null
+                        && !patch.name.equals(String.valueOf(before.get("name")))) {
+                    call(ctx.clip, "gEc", patch.name);
+                }
+                // Loop region first, then play markers/loop toggle (changing play bounds
+                // re-derives the clip's timeline length in Bitwig), then explicit
+                // timeline move/resize so caller-supplied startBeat/lengthBeats win.
+                if (patch.loopStart != null) call(loop, "FMm", patch.loopStart);
+                if (patch.loopLength != null) call(loop, "Jfu", patch.loopLength);
+
+                boolean currentLoop = Boolean.TRUE.equals(callOptional(ion, "mvt"));
+                boolean desiredLoop = patch.loopEnabled != null ? patch.loopEnabled : currentLoop;
+                boolean tempDisable = patch.playStop != null && desiredLoop;
+                if (tempDisable) call(ion, "vyf", false);
+                if (patch.playStart != null) {
+                    Object marker = call(ion, "KIJ");
+                    call(marker, "FMm", patch.playStart);
+                }
+                if (patch.playStop != null) {
+                    Object marker = call(ion, "Ii2");
+                    call(marker, "FMm", patch.playStop);
+                }
+                if (patch.loopEnabled != null) call(ion, "vyf", patch.loopEnabled);
+                else if (tempDisable) call(ion, "vyf", currentLoop);
+
+                if (Math.abs(newStart - currentStart) > 1e-9) {
+                    call(ctx.clip, "FMm", newStart);
+                }
+                if (Math.abs(newLength - currentLength) > 1e-9) {
+                    call(ctx.clip, "Jfu", newLength);
+                }
+            } catch (Throwable t) {
+                try {
+                    commit.invoke(eke);
+                } catch (Throwable ignored) {
+                    // best effort to leave the undo stack consistent
+                }
+                return fail(500, "apply_failed", t.getClass().getSimpleName() + ": " + t.getMessage());
+            }
+            committed = Boolean.TRUE.equals(commit.invoke(eke));
+
+            Map<String, Object> after = readContainer(ctx.clip);
+            List<Map<String, Object>> warnings = new ArrayList<>();
+            boolean verified = true;
+            if (patch.startBeat != null && !close(after.get("startBeat"), patch.startBeat, 1e-3)) {
+                verified = false;
+                warnings.add(containerWarning("startBeat", patch.startBeat, after.get("startBeat")));
+            }
+            if ((patch.lengthBeats != null || patch.endBeat != null)
+                    && !close(after.get("lengthBeats"), newLength, 1e-3)) {
+                verified = false;
+                warnings.add(containerWarning("lengthBeats", newLength, after.get("lengthBeats")));
+            }
+            if (patch.playStart != null && !close(after.get("playStartBeat"), patch.playStart, 1e-3)) {
+                verified = false;
+                warnings.add(containerWarning("playStart", patch.playStart, after.get("playStartBeat")));
+            }
+            if (patch.playStop != null && !close(after.get("playStopBeat"), patch.playStop, 1e-3)) {
+                verified = false;
+                warnings.add(containerWarning("playStop", patch.playStop, after.get("playStopBeat")));
+            }
+            if (patch.loopStart != null && !close(after.get("loopStartBeat"), patch.loopStart, 1e-3)) {
+                verified = false;
+                warnings.add(containerWarning("loopStart", patch.loopStart, after.get("loopStartBeat")));
+            }
+            if (patch.loopLength != null && !close(after.get("loopLengthBeats"), patch.loopLength, 1e-3)) {
+                verified = false;
+                warnings.add(containerWarning("loopLength", patch.loopLength, after.get("loopLengthBeats")));
+            }
+            if (patch.loopEnabled != null
+                    && !String.valueOf(patch.loopEnabled).equals(String.valueOf(after.get("loopEnabled")))) {
+                verified = false;
+                warnings.add(containerWarning("loopEnabled", patch.loopEnabled, after.get("loopEnabled")));
+            }
+            if (patch.hasName && patch.name != null
+                    && !patch.name.equals(String.valueOf(after.get("name")))) {
+                verified = false;
+                warnings.add(containerWarning("name", patch.name, after.get("name")));
+            }
+            int newIdx = refreshedClipIndex(target, ctx.clip);
+            return new Result(200, containerResponse(target, newIdx, target.arrangerClipIndex,
+                    String.valueOf(after.get("clipClass")), true, label,
+                    new Object[] {label, started, committed}, before, after, verified, warnings));
+        } catch (GateException e) {
+            return fail(501, "reflection_unavailable", e.getMessage());
+        } catch (IllegalArgumentException e) {
+            return fail(400, "bad_request", e.getMessage());
+        } catch (Throwable t) {
+            return fail(500, "reflection_error", t.getClass().getSimpleName() + ": " + t.getMessage());
+        }
+    }
+
     static String gateStatus(ControllerHost host) {
         try {
             checkGate(host);
@@ -446,6 +871,10 @@ final class AudioEventReflection {
     }
 
     private static ClipContext resolveClip(ControllerHost host, Target target) {
+        return resolveClip(host, target, true);
+    }
+
+    private static ClipContext resolveClip(ControllerHost host, Target target, boolean requireAudio) {
         try {
             Object clip = null;
             if (target.arrangerClipIndex >= 0) {
@@ -460,7 +889,7 @@ final class AudioEventReflection {
                                     + " is out of range for " + clips.size() + " Arrangement clip(s)"));
                 }
                 clip = clips.get(target.arrangerClipIndex);
-                if (clip == null || callOptional(clip, "d3I") == null) {
+                if (clip == null || (requireAudio && callOptional(clip, "d3I") == null)) {
                     return new ClipContext(null, null,
                             fail(400, "not_audio_clip", "clipIndex " + target.arrangerClipIndex
                                     + " is not an audio clip"));
@@ -507,11 +936,35 @@ final class AudioEventReflection {
         return new ArrayList<>(asList(call(playlist, "eU_")));
     }
 
+    /** Best-effort read of a clip proxy's raw name (public Clip has no name getter). */
+    static String proxyClipName(Object proxy) {
+        try {
+            Object clip = findField(proxy, "mClip");
+            if (clip == null) return "";
+            return clipName(clip);
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
     private static String clipName(Object clip) {
-        Object value = callOptional(clip, "LQi");
+        // CxV.rPn() is the clip name shown in the UI and updated by Clip.setName;
+        // qCb.LQi() is usually empty on 5.2 clips, so keep it only as a fallback.
+        Object value = callOptional(clip, "rPn");
+        if (value instanceof String s && !s.isEmpty()) return s;
+        value = callOptional(clip, "LQi");
         if (value instanceof String s) return s;
         value = callOptional(clip, "CEy");
         return value instanceof String s ? s : "";
+    }
+
+    private static Object clipIon(Object clip) throws Exception {
+        Object parent = call(clip, "Tn");
+        return call(parent, "Tn");
+    }
+
+    private static Object clipLoopRegion(Object clip) throws Exception {
+        return call(clipIon(clip), "GgA");
     }
 
     private static Result checkGuards(Map<String, Object> req, ClipContext ctx,
@@ -703,8 +1156,22 @@ final class AudioEventReflection {
         double startBeat = clip == null ? Double.NaN : finiteOr(callOptional(clip, "nCr"), Double.NaN);
         double endBeat = clip == null ? Double.NaN : finiteOr(callOptional(clip, "Rlz"), Double.NaN);
         double lengthBeats = clip == null ? Double.NaN : finiteOr(callOptional(clip, "JZG"), Double.NaN);
-        double loopStart = clip == null ? Double.NaN : finiteOr(callOptional(clip, "vPP"), Double.NaN);
-        double loopEnd = clip == null ? Double.NaN : finiteOr(callOptional(clip, "Vk"), Double.NaN);
+        double playStart = clip == null ? Double.NaN : finiteOr(callOptional(clip, "vPP"), Double.NaN);
+        double playStop = clip == null ? Double.NaN : finiteOr(callOptional(clip, "Vk"), Double.NaN);
+        double loopStart = Double.NaN;
+        double loopEnd = Double.NaN;
+        double loopLength = Double.NaN;
+        Boolean loopEnabled = null;
+        if (clip != null) {
+            try {
+                loopStart = finiteOr(callOptional(clipLoopRegion(clip), "nCr"), Double.NaN);
+                loopLength = finiteOr(callOptional(clipLoopRegion(clip), "JZG"), Double.NaN);
+                loopEnd = finiteOr(callOptional(clipLoopRegion(clip), "Rlz"), Double.NaN);
+                loopEnabled = Boolean.TRUE.equals(callOptional(clipIon(clip), "mvt"));
+            } catch (Throwable ignored) {
+                // best effort for non-standard clip classes
+            }
+        }
         List<Map<String, Object>> events = new ArrayList<>();
         if (audio) {
             try {
@@ -731,8 +1198,12 @@ final class AudioEventReflection {
         row.put("startBeat", startBeat);
         row.put("endBeat", endBeat);
         row.put("lengthBeats", lengthBeats);
+        row.put("playStartBeat", playStart);
+        row.put("playStopBeat", playStop);
         row.put("loopStartBeat", loopStart);
         row.put("loopEndBeat", loopEnd);
+        row.put("loopLengthBeats", loopLength);
+        row.put("loopEnabled", loopEnabled);
         if (audio) {
             row.put("eventCount", events.size());
             if (includeEvents) {

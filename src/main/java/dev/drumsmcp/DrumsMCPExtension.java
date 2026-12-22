@@ -53,7 +53,7 @@ import java.util.function.Consumer;
  */
 public final class DrumsMCPExtension extends ControllerExtension {
     private static final int PORT = 8182;
-    private static final String BRIDGE_VERSION = "1.9.0";
+    private static final String BRIDGE_VERSION = "1.11.0";
     private static final int TRACK_BANK_SIZE = 64;
     private static final int SCENE_BANK_SIZE = 16;
     private static final int DEVICE_BANK_SIZE = 8;
@@ -279,8 +279,10 @@ public final class DrumsMCPExtension extends ControllerExtension {
             server.createContext("/v1/params", ex -> dispatch(ex, this::handleParams));
             server.createContext("/v1/clip/grid", ex -> dispatch(ex, this::handleGrid));
             server.createContext("/v1/clip/import", ex -> dispatch(ex, this::handleImport));
+            server.createContext("/v1/clip/properties", ex -> dispatch(ex, this::handleClipProperties));
             server.createContext("/v1/5.2/clip/tempo", ex -> dispatch(ex, this::handleClipTempo));
             server.createContext("/v1/5.2/clip/audio-events", ex -> dispatch(ex, this::handleAudioEvents));
+            server.createContext("/v1/5.2/clip/container", ex -> dispatch(ex, this::handleClipContainer));
             server.createContext("/v1/5.2/arranger/clips", ex -> dispatch(ex, this::handleArrangerClips));
             server.createContext("/v1/clip", ex -> dispatch(ex, this::handleClipDelete));
             server.createContext("/v1/transport", ex -> dispatch(ex, this::handleTransport));
@@ -874,6 +876,10 @@ public final class DrumsMCPExtension extends ControllerExtension {
     // ------------------------------------------------------------------
 
     private String arrangerClipJson() {
+        return arrangerClipJson(null, null);
+    }
+
+    private String arrangerClipJson(Boolean verified, List<String> warnings) {
         StringBuilder sb = new StringBuilder();
         sb.append("{\"ok\":true");
         boolean exists = arrangerClip.exists().get();
@@ -889,11 +895,22 @@ public final class DrumsMCPExtension extends ControllerExtension {
         sb.append(",\"trackIndex\":").append(trackIndex);
         sb.append(",\"trackName\":").append(Json.quote(trackName));
         if (exists) {
+            sb.append(",\"name\":").append(Json.quote(AudioEventReflection.proxyClipName(arrangerClip)));
             sb.append(",\"loopStart\":").append(fmt(arrangerClip.getLoopStart().get()));
             sb.append(",\"loopLength\":").append(fmt(arrangerClip.getLoopLength().get()));
             sb.append(",\"playStart\":").append(fmt(arrangerClip.getPlayStart().get()));
             sb.append(",\"playStop\":").append(fmt(arrangerClip.getPlayStop().get()));
             sb.append(",\"loopEnabled\":").append(arrangerClip.isLoopEnabled().get());
+        }
+        if (verified != null) {
+            sb.append(",\"verified\":").append(verified);
+            if (warnings != null && !warnings.isEmpty()) {
+                List<String> quoted = new ArrayList<>();
+                for (String w : warnings) quoted.add(Json.quote(w));
+                sb.append(",\"warnings\":[").append(String.join(",", quoted)).append(']');
+            } else {
+                sb.append(",\"warnings\":[]");
+            }
         }
         sb.append('}');
         return sb.toString();
@@ -917,8 +934,10 @@ public final class DrumsMCPExtension extends ControllerExtension {
         final double playStartVal = dbl(req, "playStart", 0.0);
         final boolean setPlayStop = has(req, "playStop");
         final double playStopVal = dbl(req, "playStop", 0.0);
-        if (!(setLoopEnabled || setLoopStart || setLoopLength || setPlayStart || setPlayStop)) {
-            respond(ex, 400, err("bad_request", "one of loopEnabled, loopStart, loopLength, playStart, playStop is required"));
+        final boolean setName = has(req, "name");
+        final String nameVal = str(req, "name", "");
+        if (!(setLoopEnabled || setLoopStart || setLoopLength || setPlayStart || setPlayStop || setName)) {
+            respond(ex, 400, err("bad_request", "one of loopEnabled, loopStart, loopLength, playStart, playStop, name is required"));
             return;
         }
         if ((setLoopStart && (!Double.isFinite(loopStartVal) || loopStartVal < 0))
@@ -934,16 +953,61 @@ public final class DrumsMCPExtension extends ControllerExtension {
                 return;
             }
             try {
-                if (setLoopEnabled) arrangerClip.isLoopEnabled().set(loopEnabledVal);
+                // Bitwig ignores playStop writes while looping is enabled.
+                boolean currentLoop = arrangerClip.isLoopEnabled().get();
+                boolean desiredLoop = setLoopEnabled ? loopEnabledVal : currentLoop;
+                boolean toggleLoopForPlayStop = setPlayStop && desiredLoop;
+                if (toggleLoopForPlayStop) arrangerClip.isLoopEnabled().set(false);
                 if (setLoopStart) arrangerClip.getLoopStart().set(loopStartVal);
                 if (setLoopLength) arrangerClip.getLoopLength().set(loopLengthVal);
                 if (setPlayStart) arrangerClip.getPlayStart().set(playStartVal);
                 if (setPlayStop) arrangerClip.getPlayStop().set(playStopVal);
+                if (setLoopEnabled) arrangerClip.isLoopEnabled().set(loopEnabledVal);
+                else if (toggleLoopForPlayStop) arrangerClip.isLoopEnabled().set(currentLoop);
+                if (setName) arrangerClip.setName(nameVal);
             } catch (Throwable t) {
                 p.fail(t);
                 return;
             }
-            later(p, 200, () -> p.complete(arrangerClipJson()));
+            later(p, 200, () -> {
+                try {
+                    List<String> warnings = new ArrayList<>();
+                    boolean verified = true;
+                    double aLoopStart = arrangerClip.getLoopStart().get();
+                    double aLoopLength = arrangerClip.getLoopLength().get();
+                    double aPlayStart = arrangerClip.getPlayStart().get();
+                    double aPlayStop = arrangerClip.getPlayStop().get();
+                    boolean aLoopEnabled = arrangerClip.isLoopEnabled().get();
+                    String aName = AudioEventReflection.proxyClipName(arrangerClip);
+                    if (setLoopStart && !closeBeats(aLoopStart, loopStartVal)) {
+                        verified = false;
+                        warnings.add("loopStart not applied: requested " + loopStartVal + ", actual " + aLoopStart);
+                    }
+                    if (setLoopLength && !closeBeats(aLoopLength, loopLengthVal)) {
+                        verified = false;
+                        warnings.add("loopLength not applied: requested " + loopLengthVal + ", actual " + aLoopLength);
+                    }
+                    if (setPlayStart && !closeBeats(aPlayStart, playStartVal)) {
+                        verified = false;
+                        warnings.add("playStart not applied: requested " + playStartVal + ", actual " + aPlayStart);
+                    }
+                    if (setPlayStop && !closeBeats(aPlayStop, playStopVal)) {
+                        verified = false;
+                        warnings.add("playStop not applied: requested " + playStopVal + ", actual " + aPlayStop);
+                    }
+                    if (setLoopEnabled && aLoopEnabled != loopEnabledVal) {
+                        verified = false;
+                        warnings.add("loopEnabled not applied: requested " + loopEnabledVal + ", actual " + aLoopEnabled);
+                    }
+                    if (setName && !nameVal.equals(aName)) {
+                        verified = false;
+                        warnings.add("name not applied: requested '" + nameVal + "', actual '" + aName + "'");
+                    }
+                    p.complete(arrangerClipJson(warnings.isEmpty(), warnings));
+                } catch (Throwable t) {
+                    p.fail(t);
+                }
+            });
         }, 8000L);
         respond(ex, r.status, r.body);
     }
@@ -2453,6 +2517,174 @@ public final class DrumsMCPExtension extends ControllerExtension {
     }
 
     // ------------------------------------------------------------------
+    // GET / POST /v1/clip/properties (Launcher clip container, public API)
+    // ------------------------------------------------------------------
+
+    private String clipPropertiesJson(int trackIdx, String trackName, int slotIndex,
+                                      ClipLauncherSlot slot, List<String> warnings, Boolean verified) {
+        boolean exists = slot.hasContent().get();
+        StringBuilder sb = new StringBuilder();
+        sb.append("{\"ok\":true");
+        sb.append(",\"trackIndex\":").append(trackIdx);
+        sb.append(",\"trackName\":").append(Json.quote(trackName));
+        sb.append(",\"slot\":").append(slotIndex);
+        sb.append(",\"exists\":").append(exists);
+        if (exists) {
+            sb.append(",\"name\":").append(Json.quote(safeSlotName(slot)));
+            sb.append(",\"loopStart\":").append(fmt(cursorClip.getLoopStart().get()));
+            sb.append(",\"loopLength\":").append(fmt(cursorClip.getLoopLength().get()));
+            sb.append(",\"playStart\":").append(fmt(cursorClip.getPlayStart().get()));
+            sb.append(",\"playStop\":").append(fmt(cursorClip.getPlayStop().get()));
+            sb.append(",\"loopEnabled\":").append(cursorClip.isLoopEnabled().get());
+        }
+        if (verified != null) {
+            sb.append(",\"verified\":").append(verified);
+            if (warnings != null && !warnings.isEmpty()) {
+                List<String> quoted = new ArrayList<>();
+                for (String w : warnings) quoted.add(Json.quote(w));
+                sb.append(",\"warnings\":[").append(String.join(",", quoted)).append(']');
+            } else {
+                sb.append(",\"warnings\":[]");
+            }
+        }
+        sb.append('}');
+        return sb.toString();
+    }
+
+    private static boolean closeBeats(double a, double b) {
+        return Double.isFinite(a) && Double.isFinite(b) && Math.abs(a - b) <= 1e-3;
+    }
+
+    private void handleClipProperties(HttpExchange ex) throws Exception {
+        String method = ex.getRequestMethod();
+        if ("GET".equalsIgnoreCase(method)) {
+            Map<String, Object> req = Params.requestMap(ex);
+            final int slotIndex = integer(req, "slot", -1);
+            if (slotIndex < 0) {
+                respond(ex, 400, err("bad_request", "slot is required"));
+                return;
+            }
+            Resp r = callOnBitwig(p -> {
+                int trackIdx = resolveTrackIndex(req);
+                if (trackIdx < 0) {
+                    p.complete(404, err("track_not_found", "trackName or trackIndex not found"));
+                    return;
+                }
+                withClip(trackIdx, slotIndex, false, 0, p, (trackName, slot, clipExisted) -> {
+                    if (!clipExisted) {
+                        p.complete(404, err("no_clip", "slot " + slotIndex + " has no clip on '" + trackName + "'"));
+                        return;
+                    }
+                    later(p, 120L, () -> p.complete(clipPropertiesJson(trackIdx, trackName, slotIndex, slot, null, null)));
+                });
+            }, 8000L);
+            respond(ex, r.status, r.body);
+            return;
+        }
+        if (!requireMethod(ex, "POST")) return;
+        Map<String, Object> req = Params.requestMap(ex);
+        final int slotIndex = integer(req, "slot", -1);
+        if (slotIndex < 0) {
+            respond(ex, 400, err("bad_request", "slot is required"));
+            return;
+        }
+        final boolean setLoopEnabled = has(req, "loopEnabled");
+        final boolean loopEnabledVal = bool(req, "loopEnabled", false);
+        final boolean setLoopStart = has(req, "loopStart");
+        final double loopStartVal = dbl(req, "loopStart", 0.0);
+        final boolean setLoopLength = has(req, "loopLength");
+        final double loopLengthVal = dbl(req, "loopLength", 0.0);
+        final boolean setPlayStart = has(req, "playStart");
+        final double playStartVal = dbl(req, "playStart", 0.0);
+        final boolean setPlayStop = has(req, "playStop");
+        final double playStopVal = dbl(req, "playStop", 0.0);
+        final boolean setName = has(req, "name");
+        final String nameVal = str(req, "name", "");
+        if (!(setLoopEnabled || setLoopStart || setLoopLength || setPlayStart || setPlayStop || setName)) {
+            respond(ex, 400, err("bad_request", "one of loopEnabled, loopStart, loopLength, playStart, playStop, name is required"));
+            return;
+        }
+        if ((setLoopStart && (!Double.isFinite(loopStartVal) || loopStartVal < 0))
+                || (setLoopLength && (!Double.isFinite(loopLengthVal) || loopLengthVal <= 0))
+                || (setPlayStart && (!Double.isFinite(playStartVal) || playStartVal < 0))
+                || (setPlayStop && (!Double.isFinite(playStopVal) || playStopVal <= 0))) {
+            respond(ex, 400, err("bad_request", "invalid clip time value"));
+            return;
+        }
+        Resp r = callOnBitwig(p -> {
+            int trackIdx = resolveTrackIndex(req);
+            if (trackIdx < 0) {
+                p.complete(404, err("track_not_found", "trackName or trackIndex not found"));
+                return;
+            }
+            withClip(trackIdx, slotIndex, false, 0, p, (trackName, slot, clipExisted) -> {
+                if (!clipExisted) {
+                    p.complete(404, err("no_clip", "slot " + slotIndex + " has no clip on '" + trackName + "'"));
+                    return;
+                }
+                try {
+                    // Bitwig ignores playStop writes while loop playback is enabled, so
+                    // temporarily disable looping when a caller explicitly sets playStop.
+                    boolean currentLoop = cursorClip.isLoopEnabled().get();
+                    boolean desiredLoop = setLoopEnabled ? loopEnabledVal : currentLoop;
+                    boolean toggleLoopForPlayStop = setPlayStop && desiredLoop;
+                    if (toggleLoopForPlayStop) cursorClip.isLoopEnabled().set(false);
+                    if (setLoopStart) cursorClip.getLoopStart().set(loopStartVal);
+                    if (setLoopLength) cursorClip.getLoopLength().set(loopLengthVal);
+                    if (setPlayStart) cursorClip.getPlayStart().set(playStartVal);
+                    if (setPlayStop) cursorClip.getPlayStop().set(playStopVal);
+                    if (setLoopEnabled) cursorClip.isLoopEnabled().set(loopEnabledVal);
+                    else if (toggleLoopForPlayStop) cursorClip.isLoopEnabled().set(currentLoop);
+                    if (setName) cursorClip.setName(nameVal);
+                } catch (Throwable t) {
+                    p.fail(t);
+                    return;
+                }
+                later(p, 150L, () -> {
+                    try {
+                        List<String> warnings = new ArrayList<>();
+                        boolean verified = true;
+                        double aLoopStart = cursorClip.getLoopStart().get();
+                        double aLoopLength = cursorClip.getLoopLength().get();
+                        double aPlayStart = cursorClip.getPlayStart().get();
+                        double aPlayStop = cursorClip.getPlayStop().get();
+                        boolean aLoopEnabled = cursorClip.isLoopEnabled().get();
+                        String aName = safeSlotName(slot);
+                        if (setLoopStart && !closeBeats(aLoopStart, loopStartVal)) {
+                            verified = false;
+                            warnings.add("loopStart not applied: requested " + loopStartVal + ", actual " + aLoopStart);
+                        }
+                        if (setLoopLength && !closeBeats(aLoopLength, loopLengthVal)) {
+                            verified = false;
+                            warnings.add("loopLength not applied: requested " + loopLengthVal + ", actual " + aLoopLength);
+                        }
+                        if (setPlayStart && !closeBeats(aPlayStart, playStartVal)) {
+                            verified = false;
+                            warnings.add("playStart not applied: requested " + playStartVal + ", actual " + aPlayStart);
+                        }
+                        if (setPlayStop && !closeBeats(aPlayStop, playStopVal)) {
+                            verified = false;
+                            warnings.add("playStop not applied: requested " + playStopVal + ", actual " + aPlayStop);
+                        }
+                        if (setLoopEnabled && aLoopEnabled != loopEnabledVal) {
+                            verified = false;
+                            warnings.add("loopEnabled not applied: requested " + loopEnabledVal + ", actual " + aLoopEnabled);
+                        }
+                        if (setName && !nameVal.equals(aName)) {
+                            verified = false;
+                            warnings.add("name not applied: requested '" + nameVal + "', actual '" + aName + "'");
+                        }
+                        p.complete(clipPropertiesJson(trackIdx, trackName, slotIndex, slot, warnings, verified));
+                    } catch (Throwable t) {
+                        p.fail(t);
+                    }
+                });
+            });
+        }, 10000L);
+        respond(ex, r.status, r.body);
+    }
+
+    // ------------------------------------------------------------------
     // DELETE /v1/clip
     // ------------------------------------------------------------------
 
@@ -2747,6 +2979,51 @@ public final class DrumsMCPExtension extends ControllerExtension {
                     AudioEventReflection.runOnDocumentThread(() -> {
                         try {
                             done.complete(AudioEventReflection.executeEvents(host, target, apply, req));
+                        } catch (Throwable t) {
+                            done.complete(new AudioEventReflection.Result(500,
+                                    err("internal_error", t.getClass().getSimpleName() + ": " + t.getMessage())));
+                        }
+                    });
+                } catch (Throwable t) {
+                    p.complete(500, err("internal_error", t.getClass().getSimpleName() + ": " + t.getMessage()));
+                    return;
+                }
+                long deadline = System.currentTimeMillis() + 5000L;
+                poll(p, deadline,
+                        () -> done.isDone(),
+                        25L,
+                        () -> {
+                            AudioEventReflection.Result res = done.get();
+                            p.complete(res.status, res.body);
+                        },
+                        () -> p.complete(504, err("timeout", "timed out waiting for document thread")));
+            } catch (Throwable t) {
+                p.fail(t);
+            }
+        }, 8000L);
+        respond(ex, r.status, r.body);
+    }
+
+    private void handleClipContainer(HttpExchange ex) throws Exception {
+        if (!requireMethod(ex, "GET", "POST")) return;
+        Map<String, Object> req = Params.requestMap(ex);
+        if (bool(req, "gate", false)) {
+            respond(ex, 200, AudioEventReflection.gateStatus(host));
+            return;
+        }
+        final boolean isGet = "GET".equalsIgnoreCase(ex.getRequestMethod());
+        final boolean apply = !isGet && bool(req, "apply", false);
+        Resp r = callOnBitwig(p -> {
+            try {
+                AudioEventReflection.Target target = resolveAudioTarget(req, p);
+                if (target == null) return;
+                CompletableFuture<AudioEventReflection.Result> done = new CompletableFuture<>();
+                try {
+                    AudioEventReflection.runOnDocumentThread(() -> {
+                        try {
+                            done.complete(isGet
+                                    ? AudioEventReflection.readContainer(host, target)
+                                    : AudioEventReflection.executeContainer(host, target, apply, req));
                         } catch (Throwable t) {
                             done.complete(new AudioEventReflection.Result(500,
                                     err("internal_error", t.getClass().getSimpleName() + ": " + t.getMessage())));
