@@ -53,7 +53,7 @@ import java.util.function.Consumer;
  */
 public final class DrumsMCPExtension extends ControllerExtension {
     private static final int PORT = 8182;
-    private static final String BRIDGE_VERSION = "1.11.0";
+    private static final String BRIDGE_VERSION = "1.12.0";
     private static final int TRACK_BANK_SIZE = 64;
     private static final int SCENE_BANK_SIZE = 16;
     private static final int DEVICE_BANK_SIZE = 8;
@@ -990,7 +990,7 @@ public final class DrumsMCPExtension extends ControllerExtension {
                     }
                     if (setPlayStop && !closeBeats(aPlayStop, playStopVal)) {
                         verified = false;
-                        warnings.add("playStop not applied (Bitwig ignores playStop while loopEnabled=true): requested " + playStopVal + ", actual " + aPlayStop);
+                        warnings.add("playStop not applied: Bitwig couples playStop to loopEnd while loopEnabled=true; do not retry unless setting loopEnabled=false (requested " + playStopVal + ", actual " + aPlayStop + ")");
                     }
                     if (setLoopEnabled && aLoopEnabled != loopEnabledVal) {
                         verified = false;
@@ -2658,7 +2658,7 @@ public final class DrumsMCPExtension extends ControllerExtension {
                         }
                         if (setPlayStop && !closeBeats(aPlayStop, playStopVal)) {
                             verified = false;
-                            warnings.add("playStop not applied (Bitwig ignores playStop while loopEnabled=true): requested " + playStopVal + ", actual " + aPlayStop);
+                            warnings.add("playStop not applied: Bitwig couples playStop to loopEnd while loopEnabled=true; do not retry unless setting loopEnabled=false (requested " + playStopVal + ", actual " + aPlayStop + ")");
                         }
                         if (setLoopEnabled && aLoopEnabled != loopEnabledVal) {
                             verified = false;

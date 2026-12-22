@@ -4,6 +4,7 @@ import com.bitwig.extension.controller.api.Clip;
 import com.bitwig.extension.controller.api.ClipLauncherSlot;
 import com.bitwig.extension.controller.api.ControllerHost;
 
+import java.io.File;
 import java.io.InputStream;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
@@ -580,6 +581,9 @@ final class AudioEventReflection {
         w.put("field", field);
         w.put("requested", requested);
         w.put("actual", actual);
+        if ("playStop".equals(field)) {
+            w.put("hint", "Bitwig couples playStop to loopEnd while loopEnabled=true; do not retry unless setting loopEnabled=false");
+        }
         return w;
     }
 
@@ -1132,6 +1136,17 @@ final class AudioEventReflection {
                     row.put("error", t.getClass().getSimpleName() + ": " + t.getMessage());
                 }
                 row.put("clips", clipRows);
+                double trackEndBeat = Double.NaN;
+                for (Map<String, Object> clipRow : clipRows) {
+                    Object value = clipRow.get("endBeat");
+                    if (value instanceof Number n) {
+                        double end = n.doubleValue();
+                        if (Double.isFinite(end) && (!Double.isFinite(trackEndBeat) || end > trackEndBeat)) {
+                            trackEndBeat = end;
+                        }
+                    }
+                }
+                row.put("trackEndBeat", trackEndBeat);
                 trackRows.add(row);
             }
             Map<String, Object> root = new LinkedHashMap<>();
@@ -1192,8 +1207,10 @@ final class AudioEventReflection {
         }
         String sampleName = first == null || first.get("sampleName") == null
                 ? "" : String.valueOf(first.get("sampleName"));
+        Object sourceFilePath = first == null ? null : first.get("sourceFilePath");
         String displayName = !rawName.isBlank() ? rawName : sampleName;
         row.put("sampleName", sampleName);
+        row.put("sourceFilePath", sourceFilePath);
         row.put("displayName", displayName);
         row.put("startBeat", startBeat);
         row.put("endBeat", endBeat);
@@ -1222,6 +1239,7 @@ final class AudioEventReflection {
     private static Map<String, Object> readEvent(Object event) throws Exception {
         Map<String, Object> row = new LinkedHashMap<>();
         row.put("sampleName", eventSampleName(event));
+        row.put("sourceFilePath", eventSourceFilePath(event));
         Object mode = call(event, "Er2");
         row.put("mode", enumName(mode));
         row.put("originalMode", enumName(callOptional(event, "gGb")));
@@ -1352,6 +1370,37 @@ final class AudioEventReflection {
             // diagnostics only
         }
         return "";
+    }
+
+    /** Absolute on-disk path of the audio event's source file, or null if unavailable. */
+    private static String eventSourceFilePath(Object event) {
+        try {
+            Object source = callOptional(event, "vPP");
+            if (source == null) return null;
+            String path = pathFrom(callOptional(source, "GSO"));
+            if (path != null) return path;
+            Object ysd = callOptional(source, "vyf");
+            if (ysd != null) {
+                path = pathFrom(callOptional(ysd, "vyf"));
+                if (path != null) return path;
+                Object raw = callOptional(ysd, "ZUJ");
+                if (raw instanceof String s && !s.isBlank()) return new File(s).getAbsolutePath();
+            }
+            Object cet = callOptional(source, "DL3");
+            if (cet != null) {
+                Object raw = callOptional(cet, "ztv");
+                if (raw instanceof String s && !s.isBlank()) return new File(s).getAbsolutePath();
+            }
+        } catch (Throwable ignored) {
+            // diagnostics only
+        }
+        return null;
+    }
+
+    private static String pathFrom(Object value) {
+        if (value instanceof File f) return f.getAbsolutePath();
+        if (value instanceof String s && !s.isBlank()) return new File(s).getAbsolutePath();
+        return null;
     }
 
     /**
