@@ -13,6 +13,7 @@ import com.bitwig.extension.controller.api.CursorRemoteControlsPage;
 import com.bitwig.extension.controller.api.CursorTrack;
 import com.bitwig.extension.controller.api.Device;
 import com.bitwig.extension.controller.api.DeviceBank;
+import com.bitwig.extension.controller.api.DrumPad;
 import com.bitwig.extension.controller.api.DrumPadBank;
 import com.bitwig.extension.controller.api.InsertionPoint;
 import com.bitwig.extension.controller.api.NoteOccurrence;
@@ -55,7 +56,7 @@ import java.util.function.Consumer;
  */
 public final class DrumsMCPExtension extends ControllerExtension {
     private static final int PORT = 8182;
-    private static final String BRIDGE_VERSION = "1.14.0";
+    private static final String BRIDGE_VERSION = "1.15.0";
     private static final int TRACK_BANK_SIZE = 64;
     private static final int SCENE_BANK_SIZE = 16;
     private static final int DEVICE_BANK_SIZE = 8;
@@ -84,6 +85,7 @@ public final class DrumsMCPExtension extends ControllerExtension {
     private DeviceBank kitDeviceBank;
     private CursorDevice kitDevice;
     private DrumPadBank kitPadBank;
+    private DeviceBank[] kitPadDeviceBanks;
     private CursorRemoteControlsPage kitRemoteControls;
 
     private CursorTrack selectedTrack;
@@ -212,6 +214,7 @@ public final class DrumsMCPExtension extends ControllerExtension {
         kitDevice.position().markInterested();
         kitPadBank = kitDevice.createDrumPadBank(CLIP_GRID_HEIGHT);
         kitPadBank.cursorIndex().markInterested();
+        kitPadDeviceBanks = new DeviceBank[CLIP_GRID_HEIGHT];
         for (int p = 0; p < kitPadBank.getSizeOfBank(); p++) {
             Channel pad = (Channel) kitPadBank.getItemAt(p);
             pad.exists().markInterested();
@@ -222,6 +225,16 @@ public final class DrumsMCPExtension extends ControllerExtension {
             pad.volume().displayedValue().markInterested();
             pad.pan().value().markInterested();
             pad.pan().displayedValue().markInterested();
+            if (p < CLIP_GRID_HEIGHT && pad instanceof DrumPad) {
+                DeviceBank padDevices = ((DrumPad) pad).createDeviceBank(4);
+                kitPadDeviceBanks[p] = padDevices;
+                for (int d = 0; d < padDevices.getSizeOfBank(); d++) {
+                    Device dev = (Device) padDevices.getItemAt(d);
+                    dev.exists().markInterested();
+                    dev.name().markInterested();
+                    dev.sampleName().markInterested();
+                }
+            }
         }
         kitRemoteControls = kitDevice.createCursorRemoteControlsPage(8);
         kitRemoteControls.pageNames().markInterested();
@@ -282,6 +295,7 @@ public final class DrumsMCPExtension extends ControllerExtension {
             server.createContext("/v1/track/delete", ex -> dispatch(ex, this::handleTrackDelete));
             server.createContext("/v1/track/state", ex -> dispatch(ex, this::handleTrackState));
             server.createContext("/v1/track/drum-machine", ex -> dispatch(ex, this::handleTrackDrumMachine));
+            server.createContext("/v1/track/drum-pad/sample", ex -> dispatch(ex, this::handleDrumPadSample));
             server.createContext("/v1/arranger/clip", ex -> dispatch(ex, this::handleArrangerClip));
             server.createContext("/v1/arranger/clip/notes", ex -> dispatch(ex, this::handleArrangerNotes));
             server.createContext("/v1/kit", ex -> dispatch(ex, this::handleKit));
@@ -1475,6 +1489,192 @@ public final class DrumsMCPExtension extends ControllerExtension {
                                 }
                             },
                             () -> p.complete(500, err("device_insert_failed", "Drum Machine did not appear on track '" + trackName + "'")));
+                });
+            } catch (Throwable t) {
+                p.fail(t);
+            }
+        }, 15000L);
+        respond(ex, r.status, r.body);
+    }
+
+    private String padSamplerSample(int padKey) {
+        try {
+            DeviceBank db = padKey >= 0 && padKey < kitPadDeviceBanks.length
+                    ? kitPadDeviceBanks[padKey] : null;
+            if (db == null) return "";
+            for (int d = 0; d < db.getSizeOfBank(); d++) {
+                Device dev = (Device) db.getItemAt(d);
+                if (!dev.exists().get()) continue;
+                try {
+                    String sn = dev.sampleName().get();
+                    if (sn != null && !sn.isEmpty()) return sn;
+                } catch (Throwable ignored) {
+                    // continue
+                }
+            }
+        } catch (Throwable ignored) {
+            // best effort
+        }
+        return "";
+    }
+
+    private String padDevicesJson(int padKey) {
+        try {
+            DeviceBank db = padKey >= 0 && padKey < kitPadDeviceBanks.length
+                    ? kitPadDeviceBanks[padKey] : null;
+            if (db == null) return "[]";
+            StringBuilder sb = new StringBuilder("[");
+            boolean first = true;
+            for (int d = 0; d < db.getSizeOfBank(); d++) {
+                Device dev = (Device) db.getItemAt(d);
+                if (!dev.exists().get()) continue;
+                if (!first) sb.append(',');
+                first = false;
+                String nm = "";
+                String sampleName = "";
+                try {
+                    nm = dev.name().get();
+                } catch (Throwable ignored) {
+                    // best effort
+                }
+                try {
+                    String sn = dev.sampleName().get();
+                    sampleName = sn == null ? "" : sn;
+                } catch (Throwable ignored) {
+                    // best effort
+                }
+                sb.append("{\"index\":").append(d)
+                        .append(",\"name\":").append(Json.quote(nm == null ? "" : nm))
+                        .append(",\"sampleName\":").append(Json.quote(sampleName))
+                        .append('}');
+            }
+            sb.append(']');
+            return sb.toString();
+        } catch (Throwable t) {
+            return "[{\"error\":" + Json.quote(t.getClass().getSimpleName() + ": " + String.valueOf(t.getMessage())) + "}]";
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // POST /v1/track/drum-pad/sample
+    // ------------------------------------------------------------------
+
+    private void handleDrumPadSample(HttpExchange ex) throws Exception {
+        if (!requireMethod(ex, "POST")) return;
+        Map<String, Object> req = Params.requestMap(ex);
+        final String samplePath = str(req, "samplePath", "").trim();
+        if (samplePath.isEmpty()) {
+            respond(ex, 400, err("bad_request", "samplePath is required"));
+            return;
+        }
+        final boolean hasPadKey = has(req, "padKey");
+        final int padKeyVal = hasPadKey ? integer(req, "padKey", -1) : -1;
+        final String padNameVal = str(req, "padName", "").trim();
+        final boolean overwrite = bool(req, "overwrite", false);
+        if (!hasPadKey && padNameVal.isEmpty()) {
+            respond(ex, 400, err("bad_request", "padKey or padName is required"));
+            return;
+        }
+        if (hasPadKey && (padKeyVal < 0 || padKeyVal >= CLIP_GRID_HEIGHT)) {
+            respond(ex, 400, err("bad_request", "padKey must be 0.." + (CLIP_GRID_HEIGHT - 1)));
+            return;
+        }
+        File sampleFile = new File(samplePath);
+        if (!sampleFile.isFile()) {
+            respond(ex, 404, err("file_not_found", "samplePath does not exist: " + samplePath));
+            return;
+        }
+        Resp r = callOnBitwig(p -> {
+            try {
+                final int trackIdx = resolveTrackIndex(req);
+                if (trackIdx < 0) {
+                    p.complete(404, err("track_not_found", "trackName or trackIndex not found"));
+                    return;
+                }
+                Track target = (Track) trackBank.getItemAt(trackIdx);
+                String trackName = safeTrackName(target);
+                if (has(req, "expectedName")) {
+                    String expected = str(req, "expectedName", "");
+                    if (!expected.equals(trackName)) {
+                        p.complete(409, err("precondition_failed", "expectedName '" + expected + "' does not match track name '" + trackName + "'"));
+                        return;
+                    }
+                }
+                withDrumDevice(trackIdx, p, () -> {
+                    try {
+                        int resolvedKey = padKeyVal;
+                        if (!hasPadKey) {
+                            resolvedKey = -1;
+                            for (int i = 0; i < kitPadBank.getSizeOfBank(); i++) {
+                                Channel c = (Channel) kitPadBank.getItemAt(i);
+                                if (c.exists().get() && padNameVal.equalsIgnoreCase(c.name().get())) {
+                                    resolvedKey = i;
+                                    break;
+                                }
+                            }
+                            if (resolvedKey < 0) {
+                                p.complete(404, err("pad_not_found", "no pad named '" + padNameVal + "' on track '" + trackName + "'"));
+                                return;
+                            }
+                        }
+                        Channel channel = (Channel) kitPadBank.getItemAt(resolvedKey);
+                        if (!(channel instanceof DrumPad)) {
+                            p.complete(409, err("pad_not_supported", "pad " + resolvedKey + " does not expose DrumPad insertionPoint"));
+                            return;
+                        }
+                        final int padKey = resolvedKey;
+                        DrumPad pad = (DrumPad) channel;
+                        final boolean existedBefore = pad.exists().get();
+                        final String nameBefore = existedBefore ? pad.name().get() : "";
+                        if (existedBefore && !overwrite) {
+                            p.complete(409, err("pad_occupied", "pad " + padKey + " ('" + nameBefore
+                                    + "') already has content; choose a free pad or pass overwrite=true to replace its sampler sample"));
+                            return;
+                        }
+                        final String sampleNameBefore = padSamplerSample(padKey);
+                        final String devicesBefore = padDevicesJson(padKey);
+                        InsertionPoint ip = pad.insertionPoint();
+                        if (ip == null) {
+                            p.complete(409, err("pad_not_available", "pad " + padKey + " has no insertion point (pad does not exist)"));
+                            return;
+                        }
+                        ip.insertFile(samplePath);
+                        later(p, 450L, () -> {
+                            try {
+                                boolean existsAfter = pad.exists().get();
+                                String nameAfter = existsAfter ? pad.name().get() : "";
+                                String sampleNameAfter = padSamplerSample(padKey);
+                                String devicesAfter = padDevicesJson(padKey);
+                                boolean sampleApplied = !sampleNameAfter.isEmpty()
+                                        && (sampleNameAfter.equalsIgnoreCase(sampleFile.getName())
+                                        || (!existedBefore && !sampleNameAfter.isEmpty())
+                                        || (existedBefore && !sampleNameAfter.equals(sampleNameBefore)));
+                                boolean verified = existsAfter && sampleApplied;
+                                p.complete("{\"ok\":true"
+                                        + ",\"trackIndex\":" + trackIdx
+                                        + ",\"trackName\":" + Json.quote(trackName)
+                                        + ",\"padKey\":" + padKey
+                                        + ",\"samplePath\":" + Json.quote(sampleFile.getAbsolutePath())
+                                        + ",\"overwrite\":" + overwrite
+                                        + ",\"padExistedBefore\":" + existedBefore
+                                        + ",\"padExistsAfter\":" + existsAfter
+                                        + ",\"nameBefore\":" + Json.quote(nameBefore)
+                                        + ",\"nameAfter\":" + Json.quote(nameAfter)
+                                        + ",\"sampleNameBefore\":" + Json.quote(sampleNameBefore)
+                                        + ",\"sampleNameAfter\":" + Json.quote(sampleNameAfter)
+                                        + ",\"devicesBefore\":" + devicesBefore
+                                        + ",\"devicesAfter\":" + devicesAfter
+                                        + ",\"pad\":" + padJson(pad, padKey)
+                                        + ",\"verified\":" + verified
+                                        + ",\"warnings\":" + (verified ? "[]" : "[\"sample_name_not_confirmed\"]")
+                                        + ",\"undoLabel\":\"Load Sample to Drum Pad\"}");
+                            } catch (Throwable t) {
+                                p.fail(t);
+                            }
+                        });
+                    } catch (Throwable t) {
+                        p.fail(t);
+                    }
                 });
             } catch (Throwable t) {
                 p.fail(t);
