@@ -18,6 +18,7 @@ import com.bitwig.extension.controller.api.DrumPadBank;
 import com.bitwig.extension.controller.api.InsertionPoint;
 import com.bitwig.extension.controller.api.NoteOccurrence;
 import com.bitwig.extension.controller.api.NoteStep;
+import com.bitwig.extension.controller.api.Parameter;
 import com.bitwig.extension.controller.api.PinnableCursorClip;
 import com.bitwig.extension.controller.api.Project;
 import com.bitwig.extension.controller.api.RemoteControl;
@@ -56,7 +57,7 @@ import java.util.function.Consumer;
  */
 public final class DrumsMCPExtension extends ControllerExtension {
     private static final int PORT = 8182;
-    private static final String BRIDGE_VERSION = "1.15.0";
+    private static final String BRIDGE_VERSION = "1.18.0";
     private static final int TRACK_BANK_SIZE = 64;
     private static final int SCENE_BANK_SIZE = 16;
     private static final int DEVICE_BANK_SIZE = 8;
@@ -65,7 +66,8 @@ public final class DrumsMCPExtension extends ControllerExtension {
     private static final int CLIP_GRID_HEIGHT = 128;
     private static final double DEFAULT_STEP_SIZE = 0.25;
     private static final long FOCUS_PHASE_MS = 2500L;
-    private static final int MAX_SCAN_STEPS = 1024;
+    private static final int MAX_SCAN_STEPS = 8192;
+    private static final int MAX_PAD_PARAMS = 64;
     private static final String DRUM_MACHINE_DEVICE_ID = "8ea97e45-0255-40fd-bc7e-94419741e9d1";
     private static final long TRACK_OP_TIMEOUT_MS = 5000L;
 
@@ -86,6 +88,7 @@ public final class DrumsMCPExtension extends ControllerExtension {
     private CursorDevice kitDevice;
     private DrumPadBank kitPadBank;
     private DeviceBank[] kitPadDeviceBanks;
+    private CursorRemoteControlsPage[][] kitPadRemoteControls;
     private CursorRemoteControlsPage kitRemoteControls;
 
     private CursorTrack selectedTrack;
@@ -215,6 +218,7 @@ public final class DrumsMCPExtension extends ControllerExtension {
         kitPadBank = kitDevice.createDrumPadBank(CLIP_GRID_HEIGHT);
         kitPadBank.cursorIndex().markInterested();
         kitPadDeviceBanks = new DeviceBank[CLIP_GRID_HEIGHT];
+        kitPadRemoteControls = new CursorRemoteControlsPage[CLIP_GRID_HEIGHT][];
         for (int p = 0; p < kitPadBank.getSizeOfBank(); p++) {
             Channel pad = (Channel) kitPadBank.getItemAt(p);
             pad.exists().markInterested();
@@ -228,12 +232,28 @@ public final class DrumsMCPExtension extends ControllerExtension {
             if (p < CLIP_GRID_HEIGHT && pad instanceof DrumPad) {
                 DeviceBank padDevices = ((DrumPad) pad).createDeviceBank(4);
                 kitPadDeviceBanks[p] = padDevices;
+                CursorRemoteControlsPage[] padRcs = new CursorRemoteControlsPage[padDevices.getSizeOfBank()];
                 for (int d = 0; d < padDevices.getSizeOfBank(); d++) {
                     Device dev = (Device) padDevices.getItemAt(d);
                     dev.exists().markInterested();
                     dev.name().markInterested();
                     dev.sampleName().markInterested();
+                    if (d == 0) {
+                        CursorRemoteControlsPage padRc = dev.createCursorRemoteControlsPage(8);
+                        padRc.pageNames().markInterested();
+                        padRc.pageCount().markInterested();
+                        padRc.selectedPageIndex().markInterested();
+                        for (int i = 0; i < padRc.getParameterCount(); i++) {
+                            RemoteControl rc = padRc.getParameter(i);
+                            rc.exists().markInterested();
+                            rc.name().markInterested();
+                            rc.value().markInterested();
+                            rc.displayedValue().markInterested();
+                        }
+                        padRcs[d] = padRc;
+                    }
                 }
+                kitPadRemoteControls[p] = padRcs;
             }
         }
         kitRemoteControls = kitDevice.createCursorRemoteControlsPage(8);
@@ -296,6 +316,8 @@ public final class DrumsMCPExtension extends ControllerExtension {
             server.createContext("/v1/track/state", ex -> dispatch(ex, this::handleTrackState));
             server.createContext("/v1/track/drum-machine", ex -> dispatch(ex, this::handleTrackDrumMachine));
             server.createContext("/v1/track/drum-pad/sample", ex -> dispatch(ex, this::handleDrumPadSample));
+            server.createContext("/v1/track/drum-pad/device", ex -> dispatch(ex, this::handlePadDevice));
+            server.createContext("/v1/pad/params", ex -> dispatch(ex, this::handlePadParams));
             server.createContext("/v1/arranger/clip", ex -> dispatch(ex, this::handleArrangerClip));
             server.createContext("/v1/arranger/clip/notes", ex -> dispatch(ex, this::handleArrangerNotes));
             server.createContext("/v1/kit", ex -> dispatch(ex, this::handleKit));
@@ -307,6 +329,7 @@ public final class DrumsMCPExtension extends ControllerExtension {
             server.createContext("/v1/5.2/clip/audio-events", ex -> dispatch(ex, this::handleAudioEvents));
             server.createContext("/v1/5.2/clip/container", ex -> dispatch(ex, this::handleClipContainer));
             server.createContext("/v1/5.2/arranger/clips", ex -> dispatch(ex, this::handleArrangerClips));
+            server.createContext("/v1/5.2/arranger/clip/print", ex -> dispatch(ex, this::handleArrangerPrint));
             server.createContext("/v1/clip", ex -> dispatch(ex, this::handleClipDelete));
             server.createContext("/v1/transport", ex -> dispatch(ex, this::handleTransport));
             server.createContext("/v1/scene", ex -> dispatch(ex, this::handleScene));
@@ -817,7 +840,17 @@ public final class DrumsMCPExtension extends ControllerExtension {
                         poll(p, d2,
                                 () -> kitDevice.exists().get() && kitDevice.hasDrumPads().get(),
                                 30L,
-                                () -> later(p, 150L, onReady),
+                                () -> {
+                                    // Selecting another Drum Machine can leave the shared pad bank
+                                    // scrolled. Pin the window to channel 0 so getItemAt(i) / key i
+                                    // always refers to the same underlying pad (MIDI note == index).
+                                    try {
+                                        kitPadBank.scrollToChannel(0);
+                                    } catch (Throwable ignored) {
+                                        // best effort
+                                    }
+                                    later(p, 220L, onReady);
+                                },
                                 () -> p.complete(504, err("timeout", "timed out focusing drum device")));
                     }),
                     () -> p.complete(504, err("timeout", "timed out selecting track for kit")));
@@ -1684,6 +1717,719 @@ public final class DrumsMCPExtension extends ControllerExtension {
     }
 
     // ------------------------------------------------------------------
+    // POST /v1/track/drum-pad/device (insert/delete native device on a pad)
+    // ------------------------------------------------------------------
+
+    private void handlePadDevice(HttpExchange ex) throws Exception {
+        if (!requireMethod(ex, "POST")) return;
+        Map<String, Object> req = Params.requestMap(ex);
+        final boolean hasPadKey = has(req, "padKey");
+        final int padKeyVal = hasPadKey ? integer(req, "padKey", -1) : -1;
+        final String padNameVal = str(req, "padName", "").trim();
+        if (!hasPadKey && padNameVal.isEmpty()) {
+            respond(ex, 400, err("bad_request", "padKey or padName is required"));
+            return;
+        }
+        if (hasPadKey && (padKeyVal < 0 || padKeyVal >= CLIP_GRID_HEIGHT)) {
+            respond(ex, 400, err("bad_request", "padKey must be 0.." + (CLIP_GRID_HEIGHT - 1)));
+            return;
+        }
+        final String deviceUuidVal = str(req, "deviceUuid", "").trim();
+        final boolean delete = bool(req, "delete", false);
+        final boolean clearPad = bool(req, "clearPad", false);
+        final int deviceIndexVal = integer(req, "deviceIndex", -1);
+        if (!delete && deviceUuidVal.isEmpty() && !clearPad) {
+            respond(ex, 400, err("bad_request", "deviceUuid, delete=true, or clearPad=true is required"));
+            return;
+        }
+        if (delete && (deviceIndexVal < 0 || deviceIndexVal >= 4)) {
+            respond(ex, 400, err("bad_request", "deviceIndex 0..3 is required with delete=true"));
+            return;
+        }
+        final UUID deviceUuid;
+        if (!deviceUuidVal.isEmpty()) {
+            try {
+                deviceUuid = UUID.fromString(deviceUuidVal);
+            } catch (IllegalArgumentException e) {
+                respond(ex, 400, err("bad_request", "deviceUuid is not a valid UUID: " + deviceUuidVal));
+                return;
+            }
+        } else {
+            deviceUuid = null;
+        }
+        Resp r = callOnBitwig(p -> {
+            try {
+                final int trackIdx = resolveTrackIndex(req);
+                if (trackIdx < 0) {
+                    p.complete(404, err("track_not_found", "trackName or trackIndex not found"));
+                    return;
+                }
+                Track target = (Track) trackBank.getItemAt(trackIdx);
+                String trackName = safeTrackName(target);
+                if (has(req, "expectedName")) {
+                    String expected = str(req, "expectedName", "");
+                    if (!expected.equals(trackName)) {
+                        p.complete(409, err("precondition_failed", "expectedName '" + expected + "' does not match track name '" + trackName + "'"));
+                        return;
+                    }
+                }
+                withDrumDevice(trackIdx, p, () -> {
+                    try {
+                        int resolvedKey = padKeyVal;
+                        if (!hasPadKey) {
+                            resolvedKey = -1;
+                            for (int i = 0; i < kitPadBank.getSizeOfBank(); i++) {
+                                Channel c = (Channel) kitPadBank.getItemAt(i);
+                                if (c.exists().get() && padNameVal.equalsIgnoreCase(c.name().get())) {
+                                    resolvedKey = i;
+                                    break;
+                                }
+                            }
+                            if (resolvedKey < 0) {
+                                p.complete(404, err("pad_not_found", "no pad named '" + padNameVal + "' on track '" + trackName + "'"));
+                                return;
+                            }
+                        }
+                        Channel channel = (Channel) kitPadBank.getItemAt(resolvedKey);
+                        if (!(channel instanceof DrumPad)) {
+                            p.complete(409, err("pad_not_supported", "pad " + resolvedKey + " does not expose DrumPad insertionPoint"));
+                            return;
+                        }
+                        final int padKey = resolvedKey;
+                        DrumPad pad = (DrumPad) channel;
+                        DeviceBank db = padKey < kitPadDeviceBanks.length ? kitPadDeviceBanks[padKey] : null;
+                        final boolean existedBefore;
+                        try {
+                            existedBefore = pad.exists().get();
+                        } catch (Throwable t) {
+                            p.complete(500, err("internal_error", "pad exists check failed: " + t));
+                            return;
+                        }
+                        final String nameBefore = existedBefore ? pad.name().get() : "";
+                        final String devicesBefore = padDevicesJson(padKey);
+
+                        if (delete) {
+                            if (db == null) {
+                                p.complete(404, err("pad_not_supported", "pad " + padKey + " has no device bank"));
+                                return;
+                            }
+                            Device dev = (Device) db.getItemAt(deviceIndexVal);
+                            boolean devExists = dev != null && dev.exists().get();
+                            if (!devExists) {
+                                p.complete(404, err("device_not_found", "no pad device at index " + deviceIndexVal));
+                                return;
+                            }
+                            final String devName = safeDevName(dev);
+                            dev.deleteObject();
+                            later(p, 450L, () -> {
+                                try {
+                                    String devicesAfter = padDevicesJson(padKey);
+                                    boolean existsAfter = pad.exists().get();
+                                    String nameAfter = existsAfter ? pad.name().get() : "";
+                                    boolean verified = !devicesAfter.equals(devicesBefore);
+                                    List<String> warnings = new ArrayList<>();
+                                    if (!verified) warnings.add("pad device delete not reflected in device readback");
+                                    p.complete("{\"ok\":true"
+                                            + ",\"trackIndex\":" + trackIdx
+                                            + ",\"trackName\":" + Json.quote(trackName)
+                                            + ",\"padKey\":" + padKey
+                                            + ",\"operation\":\"delete\""
+                                            + ",\"deviceIndex\":" + deviceIndexVal
+                                            + ",\"deletedDeviceName\":" + Json.quote(devName)
+                                            + ",\"padExistedBefore\":" + existedBefore
+                                            + ",\"padExistsAfter\":" + existsAfter
+                                            + ",\"nameBefore\":" + Json.quote(nameBefore)
+                                            + ",\"nameAfter\":" + Json.quote(nameAfter)
+                                            + ",\"devicesBefore\":" + devicesBefore
+                                            + ",\"devicesAfter\":" + devicesAfter
+                                            + ",\"verified\":" + verified
+                                            + ",\"warnings\":[" + (warnings.isEmpty() ? "" : Json.quote(warnings.get(0))) + "]"
+                                            + ",\"undoLabel\":\"Delete Pad Device\"}");
+                                } catch (Throwable t) {
+                                    p.fail(t);
+                                }
+                            });
+                            return;
+                        }
+
+                        // Insert (optionally clearing existing pad devices first).
+                        if (clearPad && db != null) {
+                            for (int d = 0; d < db.getSizeOfBank(); d++) {
+                                Device dev = (Device) db.getItemAt(d);
+                                try {
+                                    if (dev != null && dev.exists().get()) dev.deleteObject();
+                                } catch (Throwable ignored) {
+                                    // best effort
+                                }
+                            }
+                        }
+                        later(p, clearPad ? 450L : 1L, () -> {
+                            try {
+                                if (deviceUuid != null) {
+                                    InsertionPoint ip = pad.insertionPoint();
+                                    if (ip == null) {
+                                        p.complete(409, err("pad_not_available", "pad " + padKey + " has no insertion point"));
+                                        return;
+                                    }
+                                    ip.insertBitwigDevice(deviceUuid);
+                                }
+                                later(p, deviceUuid != null ? 600L : 400L, () -> {
+                                    try {
+                                        boolean existsAfter = pad.exists().get();
+                                        String nameAfter = existsAfter ? pad.name().get() : "";
+                                        String devicesAfter = padDevicesJson(padKey);
+                                        boolean verified;
+                                        if (deviceUuid != null) {
+                                            verified = existsAfter && !devicesAfter.equals(devicesBefore) && !devicesAfter.equals("[]");
+                                        } else {
+                                            verified = !devicesAfter.equals(devicesBefore);
+                                        }
+                                        List<String> warnings = new ArrayList<>();
+                                        if (!verified) warnings.add("pad device change not reflected in device readback");
+                                        p.complete("{\"ok\":true"
+                                                + ",\"trackIndex\":" + trackIdx
+                                                + ",\"trackName\":" + Json.quote(trackName)
+                                                + ",\"padKey\":" + padKey
+                                                + ",\"operation\":\"" + (deviceUuid != null ? "insert" : "clear") + "\""
+                                                + ",\"deviceUuid\":" + (deviceUuid != null ? Json.quote(deviceUuid.toString()) : "null")
+                                                + ",\"pad\":" + padJson(pad, padKey)
+                                                + ",\"padExistedBefore\":" + existedBefore
+                                                + ",\"padExistsAfter\":" + existsAfter
+                                                + ",\"nameBefore\":" + Json.quote(nameBefore)
+                                                + ",\"nameAfter\":" + Json.quote(nameAfter)
+                                                + ",\"devicesBefore\":" + devicesBefore
+                                                + ",\"devicesAfter\":" + devicesAfter
+                                                + ",\"verified\":" + verified
+                                                + ",\"warnings\":[" + (warnings.isEmpty() ? "" : Json.quote(warnings.get(0))) + "]"
+                                                + ",\"undoLabel\":\"" + (deviceUuid != null ? "Insert Pad Device" : "Clear Pad Devices") + "\"}");
+                                    } catch (Throwable t) {
+                                        p.fail(t);
+                                    }
+                                });
+                            } catch (Throwable t) {
+                                p.fail(t);
+                            }
+                        });
+                    } catch (Throwable t) {
+                        p.fail(t);
+                    }
+                });
+            } catch (Throwable t) {
+                p.fail(t);
+            }
+        }, 20000L);
+        respond(ex, r.status, r.body);
+    }
+
+    // ------------------------------------------------------------------
+    // GET / POST /v1/pad/params (per-pad device parameters, e.g. pad Sampler)
+    // ------------------------------------------------------------------
+
+    private void handlePadParams(HttpExchange ex) throws Exception {
+        String method = ex.getRequestMethod();
+        if ("GET".equalsIgnoreCase(method)) {
+            handlePadParamsGet(ex);
+        } else if ("POST".equalsIgnoreCase(method)) {
+            handlePadParamsPost(ex);
+        } else {
+            respond(ex, 405, err("method_not_allowed", "method " + method + " not allowed"));
+        }
+    }
+
+    private String padParamsJson(int trackIdx, String trackName, int padKey, Channel pad,
+                                 DeviceBank db, int deviceIndexFilter, int maxParams,
+                                 CursorRemoteControlsPage[] rcPages) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("{\"ok\":true");
+        sb.append(",\"trackIndex\":").append(trackIdx);
+        sb.append(",\"trackName\":").append(Json.quote(trackName == null ? "" : trackName));
+        sb.append(",\"padKey\":").append(padKey);
+        sb.append(",\"pad\":").append(padJson(pad, padKey));
+        sb.append(",\"devices\":[");
+        boolean firstDev = true;
+        for (int d = 0; d < db.getSizeOfBank(); d++) {
+            if (deviceIndexFilter >= 0 && d != deviceIndexFilter) continue;
+            Device dev = (Device) db.getItemAt(d);
+            if (dev == null) continue;
+            boolean exists = false;
+            try {
+                exists = dev.exists().get();
+            } catch (Throwable ignored) {
+                // treat as absent
+            }
+            if (!exists) continue;
+            if (!firstDev) sb.append(',');
+            firstDev = false;
+            String devName = safeDevName(dev);
+            String sampleName = "";
+            try {
+                String sn = dev.sampleName().get();
+                sampleName = sn == null ? "" : sn;
+            } catch (Throwable ignored) {
+                // best effort
+            }
+            sb.append("{\"index\":").append(d);
+            sb.append(",\"name\":").append(Json.quote(devName));
+            sb.append(",\"sampleName\":").append(Json.quote(sampleName));
+            sb.append(",\"parameters\":[");
+            boolean firstP = true;
+            int emptyRun = 0;
+            for (int i = 0; i < maxParams; i++) {
+                Parameter prm;
+                try {
+                    prm = dev.getParameter(i);
+                } catch (Throwable t) {
+                    prm = null;
+                }
+                if (prm == null) {
+                    emptyRun++;
+                    if (emptyRun >= 4) break;
+                    continue;
+                }
+                boolean pex = true;
+                try {
+                    pex = prm.exists().get();
+                } catch (Throwable ignored) {
+                    // best effort
+                }
+                String pname = "";
+                try {
+                    String pn = prm.name().get();
+                    pname = pn == null ? "" : pn;
+                } catch (Throwable ignored) {
+                    pname = "";
+                }
+                if ((!pex || pname.isEmpty())) {
+                    emptyRun++;
+                    if (emptyRun >= 4) break;
+                    continue;
+                }
+                emptyRun = 0;
+                double pval = 0.0;
+                String disp = "";
+                try {
+                    pval = prm.value().get();
+                } catch (Throwable ignored) {
+                    // best effort
+                }
+                try {
+                    String dv = prm.displayedValue().get();
+                    disp = dv == null ? "" : dv;
+                } catch (Throwable ignored) {
+                    // best effort
+                }
+                if (!firstP) sb.append(',');
+                firstP = false;
+                sb.append("{\"index\":").append(i);
+                sb.append(",\"name\":").append(Json.quote(pname));
+                sb.append(",\"value\":").append(fmt(pval));
+                sb.append(",\"displayed\":").append(Json.quote(disp));
+                sb.append('}');
+            }
+            sb.append(']');
+            CursorRemoteControlsPage rcp = rcPages != null && d < rcPages.length ? rcPages[d] : null;
+            if (rcp != null) {
+                sb.append(",\"remoteControls\":{");
+                String[] pageNames = new String[0];
+                int pageCount = 0;
+                int selectedPage = -1;
+                try {
+                    String[] pn = rcp.pageNames().get();
+                    if (pn != null) pageNames = pn;
+                } catch (Throwable ignored) {
+                    // best effort
+                }
+                try {
+                    pageCount = rcp.pageCount().get();
+                } catch (Throwable ignored) {
+                    // best effort
+                }
+                try {
+                    selectedPage = rcp.selectedPageIndex().get();
+                } catch (Throwable ignored) {
+                    // best effort
+                }
+                sb.append("\"pageNames\":[");
+                for (int pnIdx = 0; pnIdx < pageNames.length; pnIdx++) {
+                    if (pnIdx > 0) sb.append(',');
+                    sb.append(Json.quote(pageNames[pnIdx] == null ? "" : pageNames[pnIdx]));
+                }
+                sb.append("],\"pageCount\":").append(pageCount);
+                sb.append(",\"selectedPageIndex\":").append(selectedPage).append(',');
+                sb.append("\"parameters\":[");
+                int count = 0;
+                try {
+                    count = rcp.getParameterCount();
+                } catch (Throwable ignored) {
+                    count = 0;
+                }
+                boolean firstR = true;
+                for (int i = 0; i < count; i++) {
+                    RemoteControl rc = rcp.getParameter(i);
+                    boolean rex = false;
+                    try {
+                        rex = rc.exists().get();
+                    } catch (Throwable ignored) {
+                        // best effort
+                    }
+                    if (!rex) continue;
+                    String rn = "";
+                    double rv = 0.0;
+                    String rd = "";
+                    try {
+                        String raw = rc.name().get();
+                        rn = raw == null ? "" : raw;
+                    } catch (Throwable ignored) {
+                        // best effort
+                    }
+                    try {
+                        rv = rc.value().get();
+                    } catch (Throwable ignored) {
+                        // best effort
+                    }
+                    try {
+                        String raw = rc.displayedValue().get();
+                        rd = raw == null ? "" : raw;
+                    } catch (Throwable ignored) {
+                        // best effort
+                    }
+                    if (!firstR) sb.append(',');
+                    firstR = false;
+                    sb.append("{\"index\":").append(i)
+                            .append(",\"name\":").append(Json.quote(rn))
+                            .append(",\"value\":").append(fmt(rv))
+                            .append(",\"displayed\":").append(Json.quote(rd)).append('}');
+                }
+                sb.append("]}");
+            }
+            sb.append('}');
+        }
+        sb.append("]}");
+        return sb.toString();
+    }
+
+    private void handlePadParamsGet(HttpExchange ex) throws Exception {
+        Map<String, Object> req = Params.requestMap(ex);
+        final int padKey = integer(req, "padKey", -1);
+        if (padKey < 0 || padKey >= CLIP_GRID_HEIGHT) {
+            respond(ex, 400, err("bad_request", "padKey must be 0.." + (CLIP_GRID_HEIGHT - 1)));
+            return;
+        }
+        final int deviceIndexFilter = integer(req, "deviceIndex", -1);
+        final int maxParams = Math.max(1, Math.min(MAX_PAD_PARAMS, integer(req, "maxParams", MAX_PAD_PARAMS)));
+        final int pageIndexReq = integer(req, "pageIndex", -1);
+        Resp r = callOnBitwig(p -> {
+            int trackIdx = resolveTrackIndex(req);
+            if (trackIdx < 0) {
+                p.complete(404, err("track_not_found", "trackName or trackIndex not found"));
+                return;
+            }
+            String trackName = safeTrackName((Track) trackBank.getItemAt(trackIdx));
+            withDrumDevice(trackIdx, p, () -> {
+                try {
+                    Channel pad = (Channel) kitPadBank.getItemAt(padKey);
+                    if (!pad.exists().get()) {
+                        p.complete(404, err("pad_not_found", "no pad at key " + padKey));
+                        return;
+                    }
+                    DeviceBank db = padKey < kitPadDeviceBanks.length ? kitPadDeviceBanks[padKey] : null;
+                    if (db == null) {
+                        p.complete(404, err("pad_not_supported", "pad " + padKey + " has no device bank"));
+                        return;
+                    }
+                    // Read remote-control parameters of the pad's Sampler (device 0).
+                    CursorRemoteControlsPage[] rcPages = new CursorRemoteControlsPage[db.getSizeOfBank()];
+                    boolean pageChanged = false;
+                    if (padKey < kitPadRemoteControls.length && kitPadRemoteControls[padKey] != null) {
+                        CursorRemoteControlsPage[] padRcs = kitPadRemoteControls[padKey];
+                        for (int d = 0; d < padRcs.length && d < rcPages.length; d++) {
+                            rcPages[d] = padRcs[d];
+                        }
+                        int pageDevice = deviceIndexFilter >= 0 && deviceIndexFilter < padRcs.length
+                                ? deviceIndexFilter : 0;
+                        CursorRemoteControlsPage rcp = padRcs[pageDevice];
+                        if (rcp != null && pageIndexReq >= 0) {
+                            int pc = 1;
+                            try {
+                                pc = Math.max(1, rcp.pageCount().get());
+                            } catch (Throwable ignored) {
+                                // best effort
+                            }
+                            if (pageIndexReq >= pc) {
+                                p.complete(404, err("page_not_found", "pageIndex must be 0.." + (pc - 1)));
+                                return;
+                            }
+                            int cur = -1;
+                            try {
+                                cur = rcp.selectedPageIndex().get();
+                            } catch (Throwable ignored) {
+                                // best effort
+                            }
+                            if (cur != pageIndexReq) {
+                                try {
+                                    rcp.selectedPageIndex().set(pageIndexReq);
+                                    pageChanged = true;
+                                } catch (Throwable ignored) {
+                                    // best effort
+                                }
+                            }
+                        }
+                    }
+                    final long delay = pageChanged ? 320L : 120L;
+                    later(p, delay, () -> {
+                        try {
+                            p.complete(padParamsJson(trackIdx, trackName, padKey, pad, db, deviceIndexFilter, maxParams, rcPages));
+                        } catch (Throwable t) {
+                            p.fail(t);
+                        }
+                    });
+                } catch (Throwable t) {
+                    p.fail(t);
+                }
+            });
+        }, 15000L);
+        respond(ex, r.status, r.body);
+    }
+
+    private void handlePadParamsPost(HttpExchange ex) throws Exception {
+        Map<String, Object> req = Params.requestMap(ex);
+        final int padKey = integer(req, "padKey", -1);
+        if (padKey < 0 || padKey >= CLIP_GRID_HEIGHT) {
+            respond(ex, 400, err("bad_request", "padKey must be 0.." + (CLIP_GRID_HEIGHT - 1)));
+            return;
+        }
+        final int deviceIndex = integer(req, "deviceIndex", 0);
+        if (deviceIndex < 0) {
+            respond(ex, 400, err("bad_request", "deviceIndex must be >= 0"));
+            return;
+        }
+        final boolean hasParamIndex = has(req, "paramIndex");
+        final int paramIndexVal = hasParamIndex ? integer(req, "paramIndex", -1) : -1;
+        final String paramName = str(req, "paramName", "").trim();
+        if (!hasParamIndex && paramName.isEmpty()) {
+            respond(ex, 400, err("bad_request", "paramIndex or paramName is required"));
+            return;
+        }
+        if (hasParamIndex && (paramIndexVal < 0 || paramIndexVal >= MAX_PAD_PARAMS)) {
+            respond(ex, 400, err("bad_request", "paramIndex must be 0.." + (MAX_PAD_PARAMS - 1)));
+            return;
+        }
+        if (!has(req, "value")) {
+            respond(ex, 400, err("bad_request", "value is required"));
+            return;
+        }
+        final double value = dbl(req, "value", Double.NaN);
+        if (!Double.isFinite(value) || value < 0.0 || value > 1.0) {
+            respond(ex, 400, err("bad_request", "value must be normalized 0..1"));
+            return;
+        }
+        final boolean hasExpected = has(req, "expectedCurrent");
+        final double expected = hasExpected ? dbl(req, "expectedCurrent", Double.NaN) : Double.NaN;
+        Resp r = callOnBitwig(p -> {
+            int trackIdx = resolveTrackIndex(req);
+            if (trackIdx < 0) {
+                p.complete(404, err("track_not_found", "trackName or trackIndex not found"));
+                return;
+            }
+            String trackName = safeTrackName((Track) trackBank.getItemAt(trackIdx));
+            withDrumDevice(trackIdx, p, () -> {
+                try {
+                    Channel pad = (Channel) kitPadBank.getItemAt(padKey);
+                    if (!pad.exists().get()) {
+                        p.complete(404, err("pad_not_found", "no pad at key " + padKey));
+                        return;
+                    }
+                    DeviceBank db = padKey < kitPadDeviceBanks.length ? kitPadDeviceBanks[padKey] : null;
+                    if (db == null || deviceIndex >= db.getSizeOfBank()) {
+                        p.complete(404, err("device_not_found", "no pad device at index " + deviceIndex));
+                        return;
+                    }
+                    final Device dev = (Device) db.getItemAt(deviceIndex);
+                    boolean devExists = dev != null && dev.exists().get();
+                    if (!devExists) {
+                        p.complete(404, err("device_not_found", "no pad device at index " + deviceIndex));
+                        return;
+                    }
+                    if (padKey >= kitPadRemoteControls.length || kitPadRemoteControls[padKey] == null
+                            || deviceIndex >= kitPadRemoteControls[padKey].length
+                            || kitPadRemoteControls[padKey][deviceIndex] == null) {
+                        p.complete(404, err("pad_device_not_supported",
+                                "no remote controls for pad " + padKey + " deviceIndex " + deviceIndex));
+                        return;
+                    }
+                    final CursorRemoteControlsPage rcp = kitPadRemoteControls[padKey][deviceIndex];
+                    final int pageIndexReq = integer(req, "pageIndex", -1);
+                    int pageCount = 1;
+                    try {
+                        pageCount = Math.max(1, rcp.pageCount().get());
+                    } catch (Throwable ignored) {
+                        // best effort
+                    }
+                    if (pageIndexReq >= 0 && pageIndexReq >= pageCount) {
+                        p.complete(404, err("page_not_found", "pageIndex must be 0.." + (pageCount - 1)));
+                        return;
+                    }
+                    int curPage = -1;
+                    try {
+                        curPage = rcp.selectedPageIndex().get();
+                    } catch (Throwable ignored) {
+                        // best effort
+                    }
+                    final boolean pageChanged = pageIndexReq >= 0 && curPage != pageIndexReq;
+                    if (pageChanged) {
+                        try {
+                            rcp.selectedPageIndex().set(pageIndexReq);
+                        } catch (Throwable ignored) {
+                            // best effort
+                        }
+                    }
+                    later(p, pageChanged ? 320L : 40L, () -> {
+                        try {
+                            int count = rcp.getParameterCount();
+                            int resolvedIndex = -1;
+                            String resolvedName = "";
+                            List<Integer> exact = new ArrayList<>();
+                            List<Integer> partial = new ArrayList<>();
+                            for (int i = 0; i < count; i++) {
+                                RemoteControl rc = rcp.getParameter(i);
+                                boolean rex = false;
+                                try {
+                                    rex = rc.exists().get();
+                                } catch (Throwable ignored) {
+                                    // best effort
+                                }
+                                if (!rex) continue;
+                                String pn = "";
+                                try {
+                                    String raw = rc.name().get();
+                                    pn = raw == null ? "" : raw;
+                                } catch (Throwable ignored) {
+                                    pn = "";
+                                }
+                                if (pn.isEmpty()) continue;
+                                if (hasParamIndex) {
+                                    if (i == paramIndexVal) {
+                                        resolvedIndex = i;
+                                        resolvedName = pn;
+                                        break;
+                                    }
+                                } else {
+                                    if (pn.equalsIgnoreCase(paramName)) {
+                                        exact.add(i);
+                                    } else if (pn.toLowerCase().contains(paramName.toLowerCase())) {
+                                        partial.add(i);
+                                    }
+                                }
+                            }
+                            if (hasParamIndex && resolvedIndex < 0) {
+                                p.complete(404, err("param_not_found", "no pad parameter at index " + paramIndexVal
+                                        + " on pad " + padKey + " (Sampler remote controls)"));
+                                return;
+                            }
+                            if (!hasParamIndex) {
+                                List<Integer> hits = !exact.isEmpty() ? exact : partial;
+                                if (hits.isEmpty()) {
+                                    p.complete(404, err("param_not_found", "no pad parameter named '" + paramName
+                                            + "' on pad " + padKey + " (Sampler remote controls)"));
+                                    return;
+                                }
+                                if (hits.size() > 1) {
+                                    p.complete(400, err("ambiguous_param", "parameter name '" + paramName
+                                            + "' is ambiguous on pad " + padKey));
+                                    return;
+                                }
+                                resolvedIndex = hits.get(0);
+                                try {
+                                    String raw = rcp.getParameter(resolvedIndex).name().get();
+                                    resolvedName = raw == null ? "" : raw;
+                                } catch (Throwable ignored) {
+                                    resolvedName = paramName;
+                                }
+                            }
+                            final int idxFinal = resolvedIndex;
+                            final String nameFinal = resolvedName;
+                            RemoteControl rc = rcp.getParameter(idxFinal);
+                            double beforeTmp = 0.0;
+                            try {
+                                beforeTmp = rc.value().get();
+                            } catch (Throwable ignored) {
+                                // best effort
+                            }
+                            final double before = beforeTmp;
+                            if (hasExpected && (!Double.isFinite(expected) || Math.abs(before - expected) > 1e-3)) {
+                                p.complete(409, err("precondition_failed",
+                                        "expectedCurrent " + expected + " does not match observed " + before));
+                                return;
+                            }
+                            rc.value().setImmediately(value);
+                            later(p, 220L, () -> {
+                                try {
+                                    RemoteControl rc2 = rcp.getParameter(idxFinal);
+                                    double after = rc2.value().get();
+                                    String displayed = "";
+                                    try {
+                                        String dv = rc2.displayedValue().get();
+                                        displayed = dv == null ? "" : dv;
+                                    } catch (Throwable ignored) {
+                                        // best effort
+                                    }
+                                    int pIdx = -1;
+                                    String pName = "";
+                                    try {
+                                        pIdx = rcp.selectedPageIndex().get();
+                                    } catch (Throwable ignored) {
+                                        // best effort
+                                    }
+                                    try {
+                                        String[] pns = rcp.pageNames().get();
+                                        if (pns != null && pIdx >= 0 && pIdx < pns.length && pns[pIdx] != null) {
+                                            pName = pns[pIdx];
+                                        }
+                                    } catch (Throwable ignored) {
+                                        // best effort
+                                    }
+                                    boolean verified = Math.abs(after - value) <= 2e-3;
+                                    StringBuilder sb = new StringBuilder();
+                                    sb.append("{\"ok\":true");
+                                    sb.append(",\"trackIndex\":").append(trackIdx);
+                                    sb.append(",\"trackName\":").append(Json.quote(trackName));
+                                    sb.append(",\"padKey\":").append(padKey);
+                                    sb.append(",\"pad\":").append(padJson(pad, padKey));
+                                    sb.append(",\"deviceIndex\":").append(deviceIndex);
+                                    sb.append(",\"deviceName\":").append(Json.quote(safeDevName(dev)));
+                                    sb.append(",\"pageIndex\":").append(pIdx);
+                                    sb.append(",\"pageName\":").append(Json.quote(pName));
+                                    sb.append(",\"param\":{\"index\":").append(idxFinal)
+                                            .append(",\"name\":").append(Json.quote(nameFinal))
+                                            .append(",\"value\":").append(fmt(after))
+                                            .append(",\"displayed\":").append(Json.quote(displayed)).append('}');
+                                    sb.append(",\"requested\":").append(fmt(value));
+                                    sb.append(",\"before\":").append(fmt(before));
+                                    sb.append(",\"after\":").append(fmt(after));
+                                    sb.append(",\"verified\":").append(verified);
+                                    sb.append(",\"warnings\":[");
+                                    if (!verified) {
+                                        sb.append(Json.quote("pad_parameter_not_applied: requested " + value + ", observed " + after));
+                                    }
+                                    sb.append("]}");
+                                    p.complete(sb.toString());
+                                } catch (Throwable t) {
+                                    p.fail(t);
+                                }
+                            });
+                        } catch (Throwable t) {
+                            p.fail(t);
+                        }
+                    });
+                } catch (Throwable t) {
+                    p.fail(t);
+                }
+            });
+        }, 15000L);
+        respond(ex, r.status, r.body);
+    }
+
+    // ------------------------------------------------------------------
     // GET / POST /v1/arranger/clip (currently selected Arrangement clip)
     // ------------------------------------------------------------------
 
@@ -1932,6 +2678,16 @@ public final class DrumsMCPExtension extends ControllerExtension {
                             .append(",\"preset\":").append(Json.quote(kitDevice.presetName().get()))
                             .append(",\"hasDrumPads\":").append(kitDevice.hasDrumPads().get())
                             .append(",\"position\":").append(kitDevice.position().get()).append('}');
+                    int padScrollPos = -1;
+                    int padChannelCount = -1;
+                    try {
+                        padScrollPos = kitPadBank.channelScrollPosition().get();
+                        padChannelCount = kitPadBank.channelCount().get();
+                    } catch (Throwable ignored) {
+                        // best effort
+                    }
+                    sb.append(",\"padScrollPosition\":").append(padScrollPos);
+                    sb.append(",\"padChannelCount\":").append(padChannelCount);
                     sb.append(",\"pads\":[");
                     boolean firstPad = true;
                     int bankSize = kitPadBank.getSizeOfBank();
@@ -3369,6 +4125,8 @@ public final class DrumsMCPExtension extends ControllerExtension {
             sb.append(",\"playStart\":").append(fmt(cursorClip.getPlayStart().get()));
             sb.append(",\"playStop\":").append(fmt(cursorClip.getPlayStop().get()));
             sb.append(",\"loopEnabled\":").append(cursorClip.isLoopEnabled().get());
+            sb.append(",\"shuffle\":").append(cursorClip.getShuffle().get());
+            sb.append(",\"accent\":").append(fmt(cursorClip.getAccent().get()));
         }
         if (verified != null) {
             sb.append(",\"verified\":").append(verified);
@@ -3433,15 +4191,21 @@ public final class DrumsMCPExtension extends ControllerExtension {
         final double playStopVal = dbl(req, "playStop", 0.0);
         final boolean setName = has(req, "name");
         final String nameVal = str(req, "name", "");
-        if (!(setLoopEnabled || setLoopStart || setLoopLength || setPlayStart || setPlayStop || setName)) {
-            respond(ex, 400, err("bad_request", "one of loopEnabled, loopStart, loopLength, playStart, playStop, name is required"));
+        final boolean setShuffle = has(req, "shuffle");
+        final boolean shuffleVal = bool(req, "shuffle", false);
+        final boolean setAccent = has(req, "accent");
+        final double accentVal = dbl(req, "accent", 0.0);
+        if (!(setLoopEnabled || setLoopStart || setLoopLength || setPlayStart || setPlayStop || setName
+                || setShuffle || setAccent)) {
+            respond(ex, 400, err("bad_request", "one of loopEnabled, loopStart, loopLength, playStart, playStop, name, shuffle, accent is required"));
             return;
         }
         if ((setLoopStart && (!Double.isFinite(loopStartVal) || loopStartVal < 0))
                 || (setLoopLength && (!Double.isFinite(loopLengthVal) || loopLengthVal <= 0))
                 || (setPlayStart && (!Double.isFinite(playStartVal) || playStartVal < 0))
-                || (setPlayStop && (!Double.isFinite(playStopVal) || playStopVal <= 0))) {
-            respond(ex, 400, err("bad_request", "invalid clip time value"));
+                || (setPlayStop && (!Double.isFinite(playStopVal) || playStopVal <= 0))
+                || (setAccent && (!Double.isFinite(accentVal) || accentVal < 0.0 || accentVal > 1.0))) {
+            respond(ex, 400, err("bad_request", "invalid clip time or accent value"));
             return;
         }
         Resp r = callOnBitwig(p -> {
@@ -3466,11 +4230,13 @@ public final class DrumsMCPExtension extends ControllerExtension {
                     if (setPlayStart) cursorClip.getPlayStart().set(playStartVal);
                     if (setPlayStop) cursorClip.getPlayStop().set(playStopVal);
                     if (setName) cursorClip.setName(nameVal);
+                    if (setShuffle) cursorClip.getShuffle().set(shuffleVal);
+                    if (setAccent) cursorClip.getAccent().setImmediately(accentVal);
                 } catch (Throwable t) {
                     p.fail(t);
                     return;
                 }
-                later(p, 150L, () -> {
+                later(p, 260L, () -> {
                     try {
                         List<String> warnings = new ArrayList<>();
                         boolean verified = true;
@@ -3503,6 +4269,16 @@ public final class DrumsMCPExtension extends ControllerExtension {
                         if (setName && !nameVal.equals(aName)) {
                             verified = false;
                             warnings.add("name not applied: requested '" + nameVal + "', actual '" + aName + "'");
+                        }
+                        boolean aShuffle = cursorClip.getShuffle().get();
+                        double aAccent = cursorClip.getAccent().get();
+                        if (setShuffle && aShuffle != shuffleVal) {
+                            verified = false;
+                            warnings.add("shuffle not applied: requested " + shuffleVal + ", actual " + aShuffle);
+                        }
+                        if (setAccent && Math.abs(aAccent - accentVal) > 2e-3) {
+                            verified = false;
+                            warnings.add("accent not applied: requested " + accentVal + ", actual " + aAccent);
                         }
                         p.complete(clipPropertiesJson(trackIdx, trackName, slotIndex, slot, warnings, verified));
                     } catch (Throwable t) {
@@ -3935,6 +4711,77 @@ public final class DrumsMCPExtension extends ControllerExtension {
                 p.fail(t);
             }
         }, 8000L);
+        respond(ex, r.status, r.body);
+    }
+
+    private void handleArrangerPrint(HttpExchange ex) throws Exception {
+        if (!requireMethod(ex, "GET", "POST")) return;
+        Map<String, Object> req = Params.requestMap(ex);
+        if (bool(req, "gate", false)) {
+            respond(ex, 200, AudioEventReflection.gateStatus(host));
+            return;
+        }
+        if (!"POST".equalsIgnoreCase(ex.getRequestMethod())) {
+            respond(ex, 405, err("method_not_allowed", "GET is only allowed with gate=1"));
+            return;
+        }
+        final boolean apply = bool(req, "apply", false);
+        Resp r = callOnBitwig(p -> {
+            try {
+                int trackIdx = resolveTrackIndex(req);
+                if (trackIdx < 0) {
+                    p.complete(404, err("track_not_found", "trackName or trackIndex not found"));
+                    return;
+                }
+                int slotIndex = integer(req, "slot", -1);
+                if (slotIndex < 0) {
+                    p.complete(400, err("bad_request", "slot is required"));
+                    return;
+                }
+                Track targetTrack = (Track) trackBank.getItemAt(trackIdx);
+                ClipLauncherSlotBank slots = targetTrack.clipLauncherSlotBank();
+                if (slotIndex >= slots.getSizeOfBank()) {
+                    p.complete(400, err("invalid_slot", "slot must be 0.." + (slots.getSizeOfBank() - 1)));
+                    return;
+                }
+                ClipLauncherSlot slot = (ClipLauncherSlot) slots.getItemAt(slotIndex);
+                if (!slot.hasContent().get()) {
+                    p.complete(404, err("no_clip", "slot " + slotIndex + " has no clip on '"
+                            + targetTrack.name().get() + "'"));
+                    return;
+                }
+                Object trackTarget = AudioEventReflection.trackTarget(targetTrack);
+                String trackName = targetTrack.name().get();
+                AudioEventReflection.Target target = new AudioEventReflection.Target(
+                        slot, arrangerClip, false, null, -1);
+                CompletableFuture<AudioEventReflection.Result> done = new CompletableFuture<>();
+                try {
+                    AudioEventReflection.runOnDocumentThread(() -> {
+                        try {
+                            done.complete(AudioEventReflection.executeOfflinePrint(
+                                    host, target, trackTarget, trackIdx, trackName, apply, req));
+                        } catch (Throwable t) {
+                            done.complete(new AudioEventReflection.Result(500,
+                                    err("internal_error", t.getClass().getSimpleName() + ": " + t.getMessage())));
+                        }
+                    });
+                } catch (Throwable t) {
+                    p.complete(500, err("internal_error", t.getClass().getSimpleName() + ": " + t.getMessage()));
+                    return;
+                }
+                long deadline = System.currentTimeMillis() + 12000L;
+                poll(p, deadline,
+                        () -> done.isDone(),
+                        25L,
+                        () -> {
+                            AudioEventReflection.Result res = done.get();
+                            p.complete(res.status, res.body);
+                        },
+                        () -> p.complete(504, err("timeout", "timed out waiting for document thread")));
+            } catch (Throwable t) {
+                p.fail(t);
+            }
+        }, 15000L);
         respond(ex, r.status, r.body);
     }
 
