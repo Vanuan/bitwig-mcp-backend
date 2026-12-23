@@ -55,7 +55,7 @@ import java.util.function.Consumer;
  */
 public final class DrumsMCPExtension extends ControllerExtension {
     private static final int PORT = 8182;
-    private static final String BRIDGE_VERSION = "1.13.0";
+    private static final String BRIDGE_VERSION = "1.14.0";
     private static final int TRACK_BANK_SIZE = 64;
     private static final int SCENE_BANK_SIZE = 16;
     private static final int DEVICE_BANK_SIZE = 8;
@@ -280,6 +280,7 @@ public final class DrumsMCPExtension extends ControllerExtension {
             server.createContext("/v1/track/create", ex -> dispatch(ex, this::handleTrackCreate));
             server.createContext("/v1/track/duplicate", ex -> dispatch(ex, this::handleTrackDuplicate));
             server.createContext("/v1/track/delete", ex -> dispatch(ex, this::handleTrackDelete));
+            server.createContext("/v1/track/state", ex -> dispatch(ex, this::handleTrackState));
             server.createContext("/v1/track/drum-machine", ex -> dispatch(ex, this::handleTrackDrumMachine));
             server.createContext("/v1/arranger/clip", ex -> dispatch(ex, this::handleArrangerClip));
             server.createContext("/v1/arranger/clip/notes", ex -> dispatch(ex, this::handleArrangerNotes));
@@ -680,6 +681,18 @@ public final class DrumsMCPExtension extends ControllerExtension {
                 + ",\"name\":" + Json.quote(safeTrackName(t))
                 + ",\"type\":" + Json.quote(safeTrackType(t))
                 + ",\"hasDrumPads\":" + trackHasDrumPads(idx) + "}";
+    }
+
+    private String trackStateJson(int idx) {
+        Track t = (Track) trackBank.getItemAt(idx);
+        return "{\"index\":" + idx
+                + ",\"name\":" + Json.quote(safeTrackName(t))
+                + ",\"type\":" + Json.quote(safeTrackType(t))
+                + ",\"hasDrumPads\":" + trackHasDrumPads(idx)
+                + ",\"mute\":" + t.mute().get()
+                + ",\"solo\":" + t.solo().get()
+                + ",\"armed\":" + t.arm().get()
+                + ",\"volume\":" + fmt(t.volume().value().get()) + "}";
     }
 
     private String trackSnapshotJson(int idx, String name, String type, boolean hasDrums) {
@@ -1274,6 +1287,82 @@ public final class DrumsMCPExtension extends ControllerExtension {
                 p.fail(t);
             }
         }, 12000L);
+        respond(ex, r.status, r.body);
+    }
+
+    // ------------------------------------------------------------------
+    // POST /v1/track/state
+    // ------------------------------------------------------------------
+
+    private void completeTrackState(Pending p, int trackIdx, boolean hasMute, boolean muteVal,
+                                    boolean hasSolo, boolean soloVal, boolean hasArmed, boolean armedVal) {
+        try {
+            Track t = (Track) trackBank.getItemAt(trackIdx);
+            boolean muteNow = t.mute().get();
+            boolean soloNow = t.solo().get();
+            boolean armedNow = t.arm().get();
+            boolean verified = (!hasMute || muteNow == muteVal)
+                    && (!hasSolo || soloNow == soloVal)
+                    && (!hasArmed || armedNow == armedVal);
+            p.complete("{\"ok\":true"
+                    + ",\"trackIndex\":" + trackIdx
+                    + ",\"trackName\":" + Json.quote(safeTrackName(t))
+                    + ",\"requested\":{\"mute\":" + (hasMute ? String.valueOf(muteVal) : "null")
+                    + ",\"solo\":" + (hasSolo ? String.valueOf(soloVal) : "null")
+                    + ",\"armed\":" + (hasArmed ? String.valueOf(armedVal) : "null") + "}"
+                    + ",\"track\":" + trackStateJson(trackIdx)
+                    + ",\"verified\":" + verified
+                    + ",\"warnings\":" + (verified ? "[]" : "[\"track_state_not_settled\"]")
+                    + ",\"undoLabel\":\"Set Track State\"}");
+        } catch (Throwable t) {
+            p.fail(t);
+        }
+    }
+
+    private void handleTrackState(HttpExchange ex) throws Exception {
+        if (!requireMethod(ex, "POST")) return;
+        Map<String, Object> req = Params.requestMap(ex);
+        final boolean hasMute = has(req, "mute");
+        final boolean muteVal = bool(req, "mute", false);
+        final boolean hasSolo = has(req, "solo");
+        final boolean soloVal = bool(req, "solo", false);
+        final boolean hasArmed = has(req, "armed") || has(req, "arm");
+        final boolean armedVal = has(req, "armed") ? bool(req, "armed", false) : bool(req, "arm", false);
+        if (!hasMute && !hasSolo && !hasArmed) {
+            respond(ex, 400, err("bad_request", "provide at least one of mute, solo, or armed"));
+            return;
+        }
+        Resp r = callOnBitwig(p -> {
+            try {
+                final int trackIdx = resolveTrackIndex(req);
+                if (trackIdx < 0) {
+                    p.complete(404, err("track_not_found", "trackName or trackIndex not found"));
+                    return;
+                }
+                Track target = (Track) trackBank.getItemAt(trackIdx);
+                final String targetName = safeTrackName(target);
+                if (has(req, "expectedName")) {
+                    String expected = str(req, "expectedName", "");
+                    if (!expected.equals(targetName)) {
+                        p.complete(409, err("precondition_failed", "expectedName '" + expected + "' does not match track name '" + targetName + "'"));
+                        return;
+                    }
+                }
+                if (hasMute) target.mute().set(muteVal);
+                if (hasSolo) target.solo().set(soloVal);
+                if (hasArmed) target.arm().set(armedVal);
+                long deadline = System.currentTimeMillis() + 1500L;
+                poll(p, deadline,
+                        () -> (!hasMute || target.mute().get() == muteVal)
+                                && (!hasSolo || target.solo().get() == soloVal)
+                                && (!hasArmed || target.arm().get() == armedVal),
+                        40L,
+                        () -> completeTrackState(p, trackIdx, hasMute, muteVal, hasSolo, soloVal, hasArmed, armedVal),
+                        () -> completeTrackState(p, trackIdx, hasMute, muteVal, hasSolo, soloVal, hasArmed, armedVal));
+            } catch (Throwable t) {
+                p.fail(t);
+            }
+        }, 10000L);
         respond(ex, r.status, r.body);
     }
 
