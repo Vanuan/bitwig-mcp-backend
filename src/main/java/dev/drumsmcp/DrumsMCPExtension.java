@@ -14,6 +14,7 @@ import com.bitwig.extension.controller.api.CursorTrack;
 import com.bitwig.extension.controller.api.Device;
 import com.bitwig.extension.controller.api.DeviceBank;
 import com.bitwig.extension.controller.api.DrumPadBank;
+import com.bitwig.extension.controller.api.InsertionPoint;
 import com.bitwig.extension.controller.api.NoteOccurrence;
 import com.bitwig.extension.controller.api.NoteStep;
 import com.bitwig.extension.controller.api.PinnableCursorClip;
@@ -37,6 +38,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -53,7 +55,7 @@ import java.util.function.Consumer;
  */
 public final class DrumsMCPExtension extends ControllerExtension {
     private static final int PORT = 8182;
-    private static final String BRIDGE_VERSION = "1.12.0";
+    private static final String BRIDGE_VERSION = "1.13.0";
     private static final int TRACK_BANK_SIZE = 64;
     private static final int SCENE_BANK_SIZE = 16;
     private static final int DEVICE_BANK_SIZE = 8;
@@ -63,6 +65,8 @@ public final class DrumsMCPExtension extends ControllerExtension {
     private static final double DEFAULT_STEP_SIZE = 0.25;
     private static final long FOCUS_PHASE_MS = 2500L;
     private static final int MAX_SCAN_STEPS = 1024;
+    private static final String DRUM_MACHINE_DEVICE_ID = "8ea97e45-0255-40fd-bc7e-94419741e9d1";
+    private static final long TRACK_OP_TIMEOUT_MS = 5000L;
 
     private final ControllerHost host;
     private TrackBank trackBank;
@@ -273,6 +277,10 @@ public final class DrumsMCPExtension extends ControllerExtension {
             server.createContext("/v1/health", ex -> dispatch(ex, this::handleHealth));
             server.createContext("/v1/project", ex -> dispatch(ex, this::handleProject));
             server.createContext("/v1/session", ex -> dispatch(ex, this::handleSession));
+            server.createContext("/v1/track/create", ex -> dispatch(ex, this::handleTrackCreate));
+            server.createContext("/v1/track/duplicate", ex -> dispatch(ex, this::handleTrackDuplicate));
+            server.createContext("/v1/track/delete", ex -> dispatch(ex, this::handleTrackDelete));
+            server.createContext("/v1/track/drum-machine", ex -> dispatch(ex, this::handleTrackDrumMachine));
             server.createContext("/v1/arranger/clip", ex -> dispatch(ex, this::handleArrangerClip));
             server.createContext("/v1/arranger/clip/notes", ex -> dispatch(ex, this::handleArrangerNotes));
             server.createContext("/v1/kit", ex -> dispatch(ex, this::handleKit));
@@ -560,6 +568,140 @@ public final class DrumsMCPExtension extends ControllerExtension {
         String name = str(req, "trackName", "");
         if (!name.isEmpty()) return resolveTrackIndexByName(name);
         return -1;
+    }
+
+    private String safeTrackName(Track t) {
+        try {
+            String n = t.name().get();
+            return n == null ? "" : n;
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    private String safeTrackType(Track t) {
+        try {
+            String type = t.trackType().get();
+            return type == null ? "" : type;
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    private List<String> trackSignatures() {
+        List<String> out = new ArrayList<>();
+        for (int i = 0; i < trackBank.getSizeOfBank(); i++) {
+            Track t = (Track) trackBank.getItemAt(i);
+            try {
+                if (!t.exists().get()) continue;
+            } catch (Throwable ignored) {
+                continue;
+            }
+            out.add(safeTrackType(t) + "\u0000" + safeTrackName(t));
+        }
+        return out;
+    }
+
+    private List<String> trackTypeSignatures() {
+        List<String> out = new ArrayList<>();
+        for (int i = 0; i < trackBank.getSizeOfBank(); i++) {
+            Track t = (Track) trackBank.getItemAt(i);
+            try {
+                if (!t.exists().get()) continue;
+            } catch (Throwable ignored) {
+                continue;
+            }
+            out.add(safeTrackType(t));
+        }
+        return out;
+    }
+
+    private static List<Integer> findInsertedTrackIndices(List<String> before, List<String> after) {
+        List<Integer> hits = new ArrayList<>();
+        if (after.size() != before.size() + 1) return hits;
+        for (int i = 0; i < after.size(); i++) {
+            boolean match = true;
+            for (int j = 0; j < before.size(); j++) {
+                int aj = j < i ? j : j + 1;
+                if (!before.get(j).equals(after.get(aj))) {
+                    match = false;
+                    break;
+                }
+            }
+            if (match) hits.add(i);
+        }
+        return hits;
+    }
+
+    private static boolean matchesTrackRemoval(List<String> before, List<String> after, int removedIndex) {
+        if (after.size() != before.size() - 1) return false;
+        if (removedIndex < 0 || removedIndex >= before.size()) return false;
+        for (int i = 0; i < after.size(); i++) {
+            int bi = i < removedIndex ? i : i + 1;
+            if (!before.get(bi).equals(after.get(i))) return false;
+        }
+        return true;
+    }
+
+    private boolean trackHasDrumPads(int trackIdx) {
+        if (trackIdx < 0 || trackIdx >= TRACK_BANK_SIZE) return false;
+        DeviceBank db = trackDeviceBanks[trackIdx];
+        if (db == null) return false;
+        for (int d = 0; d < db.getSizeOfBank(); d++) {
+            Device dev = (Device) db.getItemAt(d);
+            try {
+                if (dev.exists().get() && dev.hasDrumPads().get()) return true;
+            } catch (Throwable ignored) {
+                // continue
+            }
+        }
+        return false;
+    }
+
+    private int existingDeviceCount(int trackIdx) {
+        if (trackIdx < 0 || trackIdx >= TRACK_BANK_SIZE) return 0;
+        DeviceBank db = trackDeviceBanks[trackIdx];
+        if (db == null) return 0;
+        int count = 0;
+        for (int d = 0; d < db.getSizeOfBank(); d++) {
+            Device dev = (Device) db.getItemAt(d);
+            try {
+                if (dev.exists().get()) count++;
+            } catch (Throwable ignored) {
+                // continue
+            }
+        }
+        return count;
+    }
+
+    private String trackSummaryJson(int idx) {
+        Track t = (Track) trackBank.getItemAt(idx);
+        return "{\"index\":" + idx
+                + ",\"name\":" + Json.quote(safeTrackName(t))
+                + ",\"type\":" + Json.quote(safeTrackType(t))
+                + ",\"hasDrumPads\":" + trackHasDrumPads(idx) + "}";
+    }
+
+    private String trackSnapshotJson(int idx, String name, String type, boolean hasDrums) {
+        return "{\"index\":" + idx
+                + ",\"name\":" + Json.quote(name == null ? "" : name)
+                + ",\"type\":" + Json.quote(type == null ? "" : type)
+                + ",\"hasDrumPads\":" + hasDrums + "}";
+    }
+
+    private String deviceSummaryJson(int trackIdx, int deviceIdx) {
+        Device dev = (Device) trackDeviceBanks[trackIdx].getItemAt(deviceIdx);
+        String preset = "";
+        try {
+            preset = dev.presetName().get();
+        } catch (Throwable ignored) {
+            // best effort
+        }
+        return "{\"index\":" + deviceIdx
+                + ",\"name\":" + Json.quote(safeDevName(dev))
+                + ",\"preset\":" + Json.quote(preset)
+                + ",\"hasDrumPads\":" + dev.hasDrumPads().get()
+                + ",\"position\":" + dev.position().get() + "}";
     }
 
     private void selectAndFocus(Track target, ClipLauncherSlot slot, String trackName, Pending p, Act onFocused) {
@@ -872,6 +1014,387 @@ public final class DrumsMCPExtension extends ControllerExtension {
     }
 
     // ------------------------------------------------------------------
+    // POST /v1/track/create
+    // ------------------------------------------------------------------
+
+    private void handleTrackCreate(HttpExchange ex) throws Exception {
+        if (!requireMethod(ex, "POST")) return;
+        Map<String, Object> req = Params.requestMap(ex);
+        final String trackType = str(req, "type", str(req, "trackType", "instrument")).trim().toLowerCase();
+        if (!trackType.equals("instrument") && !trackType.equals("audio") && !trackType.equals("effect")) {
+            respond(ex, 400, err("bad_request", "type must be instrument, audio, or effect"));
+            return;
+        }
+        final int position = has(req, "position") ? integer(req, "position", -1) : -1;
+        final String requestedName = str(req, "name", "").trim();
+
+        Resp r = callOnBitwig(p -> {
+            try {
+                final List<String> before = trackSignatures();
+                final List<String> beforeTypes = trackTypeSignatures();
+                final int beforeCount = before.size();
+                if (trackType.equals("instrument")) {
+                    application.createInstrumentTrack(position);
+                } else if (trackType.equals("audio")) {
+                    application.createAudioTrack(position);
+                } else {
+                    application.createEffectTrack(position);
+                }
+                long deadline = System.currentTimeMillis() + TRACK_OP_TIMEOUT_MS;
+                poll(p, deadline,
+                        () -> trackSignatures().size() == beforeCount + 1,
+                        40L,
+                        () -> {
+                            try {
+                                List<String> after = trackSignatures();
+                                List<Integer> hits = findInsertedTrackIndices(before, after);
+                                if (hits.isEmpty()) {
+                                    hits = findInsertedTrackIndices(beforeTypes, trackTypeSignatures());
+                                }
+                                if (hits.isEmpty()) {
+                                    p.complete(500, err("track_create_failed", "track list changed but inserted track index could not be determined"));
+                                    return;
+                                }
+                                int newIdx;
+                                if (position >= 0 && hits.contains(position)) newIdx = position;
+                                else if (hits.size() == 1) newIdx = hits.get(0);
+                                else if (position < 0) newIdx = hits.get(hits.size() - 1);
+                                else newIdx = hits.get(0);
+                                final int createdIdx = newIdx;
+                                if (!requestedName.isEmpty()) {
+                                    Track created = (Track) trackBank.getItemAt(createdIdx);
+                                    created.name().set(requestedName);
+                                    long nameDeadline = System.currentTimeMillis() + 1800L;
+                                    poll(p, nameDeadline,
+                                            () -> requestedName.equals(safeTrackName((Track) trackBank.getItemAt(createdIdx))),
+                                            30L,
+                                            () -> completeTrackCreated(p, createdIdx, beforeCount, after.size(), requestedName),
+                                            () -> completeTrackCreated(p, createdIdx, beforeCount, after.size(), requestedName));
+                                } else {
+                                    completeTrackCreated(p, createdIdx, beforeCount, after.size(), requestedName);
+                                }
+                            } catch (Throwable t) {
+                                p.fail(t);
+                            }
+                        },
+                        () -> p.complete(504, err("timeout", "timed out waiting for created track to appear")));
+            } catch (Throwable t) {
+                p.fail(t);
+            }
+        }, 12000L);
+        respond(ex, r.status, r.body);
+    }
+
+    private void completeTrackCreated(Pending p, int createdIdx, int beforeCount, int afterCount, String requestedName) {
+        try {
+            Track created = (Track) trackBank.getItemAt(createdIdx);
+            String actualName = safeTrackName(created);
+            boolean nameApplied = requestedName == null || requestedName.isEmpty() || requestedName.equals(actualName);
+            p.complete("{\"ok\":true"
+                    + ",\"trackIndex\":" + createdIdx
+                    + ",\"trackName\":" + Json.quote(actualName)
+                    + ",\"trackType\":" + Json.quote(safeTrackType(created))
+                    + ",\"hasDrumPads\":" + trackHasDrumPads(createdIdx)
+                    + ",\"trackCountBefore\":" + beforeCount
+                    + ",\"trackCountAfter\":" + afterCount
+                    + ",\"nameApplied\":" + nameApplied
+                    + ",\"track\":" + trackSummaryJson(createdIdx)
+                    + ",\"undoLabel\":\"Create Track\"}");
+        } catch (Throwable t) {
+            p.fail(t);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // POST /v1/track/duplicate
+    // ------------------------------------------------------------------
+
+    private void handleTrackDuplicate(HttpExchange ex) throws Exception {
+        if (!requireMethod(ex, "POST")) return;
+        Map<String, Object> req = Params.requestMap(ex);
+        final String requestedName = str(req, "name", "").trim();
+        Resp r = callOnBitwig(p -> {
+            try {
+                final int sourceIdx = resolveTrackIndex(req);
+                if (sourceIdx < 0) {
+                    p.complete(404, err("track_not_found", "trackName or trackIndex not found"));
+                    return;
+                }
+                Track source = (Track) trackBank.getItemAt(sourceIdx);
+                final String sourceName = safeTrackName(source);
+                final String sourceType = safeTrackType(source);
+                if ("Master".equalsIgnoreCase(sourceType)) {
+                    p.complete(409, err("master_track_immutable", "the Master track cannot be duplicated"));
+                    return;
+                }
+                if (has(req, "expectedName")) {
+                    String expected = str(req, "expectedName", "");
+                    if (!expected.equals(sourceName)) {
+                        p.complete(409, err("precondition_failed", "expectedName '" + expected + "' does not match track name '" + sourceName + "'"));
+                        return;
+                    }
+                }
+                final List<String> before = trackSignatures();
+                final List<String> beforeTypes = trackTypeSignatures();
+                final int beforeCount = before.size();
+                final boolean sourceDrums = trackHasDrumPads(sourceIdx);
+                source.duplicate();
+                long deadline = System.currentTimeMillis() + TRACK_OP_TIMEOUT_MS;
+                poll(p, deadline,
+                        () -> trackSignatures().size() == beforeCount + 1,
+                        40L,
+                        () -> {
+                            try {
+                                List<String> after = trackSignatures();
+                                List<Integer> hits = findInsertedTrackIndices(before, after);
+                                if (hits.isEmpty()) {
+                                    hits = findInsertedTrackIndices(beforeTypes, trackTypeSignatures());
+                                }
+                                int newIdx = sourceIdx + 1;
+                                if (hits.contains(sourceIdx + 1)) newIdx = sourceIdx + 1;
+                                else if (!hits.isEmpty()) newIdx = hits.get(0);
+                                if (newIdx < 0 || newIdx >= after.size()) {
+                                    p.complete(500, err("track_duplicate_failed", "track list changed but duplicate index could not be determined"));
+                                    return;
+                                }
+                                final int duplicateIdx = newIdx;
+                                if (!requestedName.isEmpty()) {
+                                    Track duplicate = (Track) trackBank.getItemAt(duplicateIdx);
+                                    duplicate.name().set(requestedName);
+                                    long nameDeadline = System.currentTimeMillis() + 1800L;
+                                    poll(p, nameDeadline,
+                                            () -> requestedName.equals(safeTrackName((Track) trackBank.getItemAt(duplicateIdx))),
+                                            30L,
+                                            () -> completeTrackDuplicated(p, sourceIdx, sourceName, sourceType, sourceDrums, duplicateIdx, beforeCount, after.size(), requestedName),
+                                            () -> completeTrackDuplicated(p, sourceIdx, sourceName, sourceType, sourceDrums, duplicateIdx, beforeCount, after.size(), requestedName));
+                                } else {
+                                    completeTrackDuplicated(p, sourceIdx, sourceName, sourceType, sourceDrums, duplicateIdx, beforeCount, after.size(), requestedName);
+                                }
+                            } catch (Throwable t) {
+                                p.fail(t);
+                            }
+                        },
+                        () -> p.complete(504, err("timeout", "timed out waiting for duplicated track to appear")));
+            } catch (Throwable t) {
+                p.fail(t);
+            }
+        }, 12000L);
+        respond(ex, r.status, r.body);
+    }
+
+    private void completeTrackDuplicated(Pending p, int sourceIdx, String sourceName, String sourceType,
+                                         boolean sourceDrums, int duplicateIdx, int beforeCount, int afterCount,
+                                         String requestedName) {
+        try {
+            Track duplicate = (Track) trackBank.getItemAt(duplicateIdx);
+            String actualName = safeTrackName(duplicate);
+            boolean nameApplied = requestedName == null || requestedName.isEmpty() || requestedName.equals(actualName);
+            p.complete("{\"ok\":true"
+                    + ",\"sourceTrackIndex\":" + sourceIdx
+                    + ",\"sourceTrackName\":" + Json.quote(sourceName)
+                    + ",\"newTrackIndex\":" + duplicateIdx
+                    + ",\"newTrackName\":" + Json.quote(actualName)
+                    + ",\"newTrackType\":" + Json.quote(safeTrackType(duplicate))
+                    + ",\"newTrackHasDrumPads\":" + trackHasDrumPads(duplicateIdx)
+                    + ",\"nameApplied\":" + nameApplied
+                    + ",\"trackCountBefore\":" + beforeCount
+                    + ",\"trackCountAfter\":" + afterCount
+                    + ",\"source\":" + trackSnapshotJson(sourceIdx, sourceName, sourceType, sourceDrums)
+                    + ",\"track\":" + trackSummaryJson(duplicateIdx)
+                    + ",\"undoLabel\":\"Duplicate Channel From Controller\"}");
+        } catch (Throwable t) {
+            p.fail(t);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // POST /v1/track/delete
+    // ------------------------------------------------------------------
+
+    private void handleTrackDelete(HttpExchange ex) throws Exception {
+        if (!requireMethod(ex, "POST")) return;
+        Map<String, Object> req = Params.requestMap(ex);
+        final boolean allowGroup = bool(req, "allowGroup", false);
+        Resp r = callOnBitwig(p -> {
+            try {
+                final int targetIdx = resolveTrackIndex(req);
+                if (targetIdx < 0) {
+                    p.complete(404, err("track_not_found", "trackName or trackIndex not found"));
+                    return;
+                }
+                Track target = (Track) trackBank.getItemAt(targetIdx);
+                final String targetName = safeTrackName(target);
+                final String targetType = safeTrackType(target);
+                final boolean targetDrums = trackHasDrumPads(targetIdx);
+                if ("Master".equalsIgnoreCase(targetType)) {
+                    p.complete(409, err("master_track_immutable", "the Master track cannot be removed"));
+                    return;
+                }
+                if (has(req, "expectedName")) {
+                    String expected = str(req, "expectedName", "");
+                    if (!expected.equals(targetName)) {
+                        p.complete(409, err("precondition_failed", "expectedName '" + expected + "' does not match track name '" + targetName + "'"));
+                        return;
+                    }
+                }
+                boolean isGroup = false;
+                try {
+                    isGroup = target.isGroup().get();
+                } catch (Throwable ignored) {
+                    // best effort
+                }
+                if (isGroup && !allowGroup) {
+                    p.complete(409, err("group_track_requires_allowGroup", "refusing to remove group track '" + targetName + "'; pass allowGroup=true to confirm"));
+                    return;
+                }
+                final List<String> before = trackSignatures();
+                final int beforeCount = before.size();
+                target.deleteObject();
+                long deadline = System.currentTimeMillis() + TRACK_OP_TIMEOUT_MS;
+                poll(p, deadline,
+                        () -> trackSignatures().size() == beforeCount - 1,
+                        40L,
+                        () -> {
+                            try {
+                                int afterCount = trackSignatures().size();
+                                p.complete("{\"ok\":true"
+                                        + ",\"deletedTrackIndex\":" + targetIdx
+                                        + ",\"deletedTrackName\":" + Json.quote(targetName)
+                                        + ",\"deletedTrackType\":" + Json.quote(targetType)
+                                        + ",\"deleted\":" + trackSnapshotJson(targetIdx, targetName, targetType, targetDrums)
+                                        + ",\"trackCountBefore\":" + beforeCount
+                                        + ",\"trackCountAfter\":" + afterCount
+                                        + ",\"undoLabel\":\"Delete Channel From Controller\"}");
+                            } catch (Throwable t) {
+                                p.fail(t);
+                            }
+                        },
+                        () -> p.complete(504, err("timeout", "timed out waiting for track removal")));
+            } catch (Throwable t) {
+                p.fail(t);
+            }
+        }, 12000L);
+        respond(ex, r.status, r.body);
+    }
+
+    // ------------------------------------------------------------------
+    // POST /v1/track/drum-machine
+    // ------------------------------------------------------------------
+
+    private void handleTrackDrumMachine(HttpExchange ex) throws Exception {
+        if (!requireMethod(ex, "POST")) return;
+        Map<String, Object> req = Params.requestMap(ex);
+        final String position = str(req, "position", "end").trim().toLowerCase();
+        if (!position.equals("start") && !position.equals("end")
+                && !position.equals("before") && !position.equals("after") && !position.equals("replace")) {
+            respond(ex, 400, err("bad_request", "position must be start, end, before, after, or replace"));
+            return;
+        }
+        Resp r = callOnBitwig(p -> {
+            try {
+                final int trackIdx = resolveTrackIndex(req);
+                if (trackIdx < 0) {
+                    p.complete(404, err("track_not_found", "trackName or trackIndex not found"));
+                    return;
+                }
+                Track target = (Track) trackBank.getItemAt(trackIdx);
+                String trackName = safeTrackName(target);
+                String trackType = safeTrackType(target);
+                if (!"Instrument".equalsIgnoreCase(trackType)) {
+                    p.complete(409, err("track_type_incompatible", "Drum Machine requires an Instrument track; track '" + trackName + "' is " + trackType));
+                    return;
+                }
+                if (has(req, "expectedName")) {
+                    String expected = str(req, "expectedName", "");
+                    if (!expected.equals(trackName)) {
+                        p.complete(409, err("precondition_failed", "expectedName '" + expected + "' does not match track name '" + trackName + "'"));
+                        return;
+                    }
+                }
+                final int beforeCount = existingDeviceCount(trackIdx);
+                int resolvedDeviceIdx = -1;
+                InsertionPoint ip;
+                if (position.equals("start")) {
+                    ip = target.startOfDeviceChainInsertionPoint();
+                } else if (position.equals("end")) {
+                    ip = target.endOfDeviceChainInsertionPoint();
+                } else {
+                    boolean hasIndex = has(req, "deviceIndex");
+                    int deviceIndex = hasIndex ? integer(req, "deviceIndex", -1) : -1;
+                    String deviceName = str(req, "deviceName", "");
+                    ResolvedDevice rd = resolveDeviceInTrack(trackIdx, hasIndex, deviceIndex, deviceName);
+                    if (rd.status != 200) {
+                        p.complete(rd.status, err(rd.errorCode, rd.errorMessage));
+                        return;
+                    }
+                    resolvedDeviceIdx = rd.index;
+                    if (position.equals("before")) {
+                        ip = rd.device.beforeDeviceInsertionPoint();
+                    } else if (position.equals("after")) {
+                        ip = rd.device.afterDeviceInsertionPoint();
+                    } else {
+                        ip = rd.device.replaceDeviceInsertionPoint();
+                    }
+                }
+                int expectedDeviceIdx;
+                if (position.equals("start")) expectedDeviceIdx = 0;
+                else if (position.equals("end")) expectedDeviceIdx = beforeCount;
+                else if (position.equals("before")) expectedDeviceIdx = resolvedDeviceIdx;
+                else if (position.equals("after")) expectedDeviceIdx = resolvedDeviceIdx + 1;
+                else expectedDeviceIdx = resolvedDeviceIdx;
+                final int expectedIdx = expectedDeviceIdx;
+                ip.insertBitwigDevice(UUID.fromString(DRUM_MACHINE_DEVICE_ID));
+                long deadline = System.currentTimeMillis() + TRACK_OP_TIMEOUT_MS;
+                later(p, position.equals("replace") ? 180L : 80L, () -> {
+                    poll(p, deadline,
+                            () -> {
+                                if (expectedIdx >= 0 && expectedIdx < trackDeviceBanks[trackIdx].getSizeOfBank()) {
+                                    Device dev = (Device) trackDeviceBanks[trackIdx].getItemAt(expectedIdx);
+                                    return dev.exists().get() && dev.hasDrumPads().get();
+                                }
+                                return trackHasDrumPads(trackIdx);
+                            },
+                            30L,
+                            () -> {
+                                try {
+                                    int resultIdx = expectedIdx;
+                                    if (resultIdx < 0 || resultIdx >= trackDeviceBanks[trackIdx].getSizeOfBank()
+                                            || !((Device) trackDeviceBanks[trackIdx].getItemAt(resultIdx)).hasDrumPads().get()) {
+                                        resultIdx = -1;
+                                        for (int d = 0; d < trackDeviceBanks[trackIdx].getSizeOfBank(); d++) {
+                                            Device candidate = (Device) trackDeviceBanks[trackIdx].getItemAt(d);
+                                            if (candidate.exists().get() && candidate.hasDrumPads().get()) {
+                                                resultIdx = d;
+                                                break;
+                                            }
+                                        }
+                                    }
+                                    if (resultIdx < 0) {
+                                        p.complete(500, err("device_insert_failed", "Drum Machine insertion did not produce a drum device"));
+                                        return;
+                                    }
+                                    p.complete("{\"ok\":true"
+                                            + ",\"trackIndex\":" + trackIdx
+                                            + ",\"trackName\":" + Json.quote(trackName)
+                                            + ",\"position\":" + Json.quote(position)
+                                            + ",\"deviceIndex\":" + resultIdx
+                                            + ",\"device\":" + deviceSummaryJson(trackIdx, resultIdx)
+                                            + ",\"track\":" + trackSummaryJson(trackIdx)
+                                            + ",\"undoLabel\":\"Insert Drum Machine\"}");
+                                } catch (Throwable t) {
+                                    p.fail(t);
+                                }
+                            },
+                            () -> p.complete(500, err("device_insert_failed", "Drum Machine did not appear on track '" + trackName + "'")));
+                });
+            } catch (Throwable t) {
+                p.fail(t);
+            }
+        }, 15000L);
+        respond(ex, r.status, r.body);
+    }
+
+    // ------------------------------------------------------------------
     // GET / POST /v1/arranger/clip (currently selected Arrangement clip)
     // ------------------------------------------------------------------
 
@@ -1157,6 +1680,8 @@ public final class DrumsMCPExtension extends ControllerExtension {
     private static final class ParamsResult {
         int padKey = -1;
         int remoteIndex = -1;
+        boolean clearedMutes = false;
+        boolean clearedSolos = false;
     }
 
     private String paramsResponse(int trackIdx, String trackName, ParamsResult res, boolean includePad, boolean includeRemote) {
@@ -1167,6 +1692,10 @@ public final class DrumsMCPExtension extends ControllerExtension {
         if (includePad && res.padKey >= 0) {
             Channel pad = (Channel) kitPadBank.getItemAt(res.padKey);
             sb.append(",\"pad\":").append(padJson(pad, res.padKey));
+        }
+        if (res.clearedMutes || res.clearedSolos) {
+            sb.append(",\"cleared\":{\"mutes\":").append(res.clearedMutes)
+                    .append(",\"solos\":").append(res.clearedSolos).append('}');
         }
         if (includeRemote && res.remoteIndex >= 0) {
             sb.append(",\"remote\":{\"pageName\":").append(Json.quote(currentRemotePageName()))
@@ -1191,6 +1720,10 @@ public final class DrumsMCPExtension extends ControllerExtension {
         final double volumeVal = dbl(req, "volume", 0.0);
         final boolean hasPan = has(req, "pan");
         final double panVal = dbl(req, "pan", 0.0);
+        final boolean hasPadLabel = has(req, "padLabel");
+        final String padLabelVal = str(req, "padLabel", "");
+        final boolean hasClearPadMutes = bool(req, "clearPadMutes", false);
+        final boolean hasClearPadSolos = bool(req, "clearPadSolos", false);
         final boolean hasParamIndex = has(req, "paramIndex");
         final int paramIndexVal = hasParamIndex ? integer(req, "paramIndex", -1) : -1;
         final String paramName = str(req, "paramName", "");
@@ -1199,14 +1732,19 @@ public final class DrumsMCPExtension extends ControllerExtension {
         final boolean hasPageIndex = has(req, "pageIndex");
         final int pageIndexVal = hasPageIndex ? integer(req, "pageIndex", -1) : -1;
 
-        final boolean padTouched = hasPadKey && (hasMute || hasSolo || hasVolume || hasPan);
+        final boolean padTouched = hasPadKey && (hasMute || hasSolo || hasVolume || hasPan || hasPadLabel);
         final boolean remoteTouched = hasParamIndex || !paramName.isEmpty();
-        if (!padTouched && !remoteTouched) {
-            respond(ex, 400, err("bad_request", "provide padKey + mute/solo/volume/pan and/or paramIndex/paramName"));
+        final boolean clearTouched = hasClearPadMutes || hasClearPadSolos;
+        if (!padTouched && !remoteTouched && !clearTouched) {
+            respond(ex, 400, err("bad_request", "provide padKey + mute/solo/volume/pan/padLabel, clearPadMutes/clearPadSolos, and/or paramIndex/paramName"));
             return;
         }
-        if ((hasMute || hasSolo || hasVolume || hasPan) && !hasPadKey) {
+        if ((hasMute || hasSolo || hasVolume || hasPan || hasPadLabel) && !hasPadKey) {
             respond(ex, 400, err("bad_request", "padKey is required for pad changes"));
+            return;
+        }
+        if (hasPadLabel && padLabelVal.trim().isEmpty()) {
+            respond(ex, 400, err("bad_request", "padLabel must be a non-empty string"));
             return;
         }
         if (hasVolume && (volumeVal < 0.0 || volumeVal > 1.0)) {
@@ -1246,7 +1784,16 @@ public final class DrumsMCPExtension extends ControllerExtension {
                         if (hasSolo) pad.solo().set(soloVal);
                         if (hasVolume) pad.volume().value().setImmediately(volumeVal);
                         if (hasPan) pad.pan().value().setImmediately(panVal);
+                        if (hasPadLabel) pad.name().set(padLabelVal);
                         res.padKey = padKey;
+                    }
+                    if (hasClearPadMutes) {
+                        kitPadBank.clearMutedPads();
+                        res.clearedMutes = true;
+                    }
+                    if (hasClearPadSolos) {
+                        kitPadBank.clearSoloedPads();
+                        res.clearedSolos = true;
                     }
                     if (remoteTouched) {
                         if (hasPageIndex) {
