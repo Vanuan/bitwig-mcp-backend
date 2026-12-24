@@ -3,19 +3,15 @@ package dev.drumsmcp;
 import com.bitwig.extension.controller.api.Clip;
 import com.bitwig.extension.controller.api.ClipLauncherSlot;
 import com.bitwig.extension.controller.api.ControllerHost;
+import dev.drumsmcp.reflect.DocumentThread;
+import dev.drumsmcp.reflect.ReflectionRuntime;
+import dev.drumsmcp.reflect.ReflectionUnavailable;
+import dev.drumsmcp.reflect.Symbols;
+import dev.drumsmcp.reflect.UndoTransaction;
 
 import java.io.File;
-import java.io.InputStream;
-import java.lang.reflect.Constructor;
-import java.lang.reflect.Field;
 import java.lang.reflect.Method;
-import java.net.URI;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.nio.file.Paths;
-import java.security.MessageDigest;
 import java.util.ArrayList;
-import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -37,17 +33,14 @@ import java.util.Map;
  * same Eke transaction, so Bitwig records one undo step and keeps its own listeners
  * and clip layout in sync.
  *
- * These are obfuscated internal classes and are hardware/version specific, so
- * every call is gated on the exact loaded host JAR SHA-256. If Bitwig changes,
- * the endpoints fail closed instead of guessing.
+ * These are obfuscated internal classes and are hardware/version specific. The
+ * class and method map now lives in data-driven profiles
+ * ({@code /profiles/*.json}); every entry point is gate-checked through
+ * {@link ReflectionRuntime} and resolves symbols lazily via that profile.
  */
 final class AudioEventReflection {
-    static final String EXPECTED_HOST_JAR_SHA256 =
-            "88a12c51cf7e93f3c7121d4a438fb0e4525c329147e182cc63a4462bc7862647";
     static final String TEMPO_UNDO_LABEL = "Set Event Tempo";
     static final String EDIT_UNDO_LABEL = "Edit Audio Event";
-
-    private static volatile String cachedGateError;
 
     static final class Result {
         final int status;
@@ -59,11 +52,6 @@ final class AudioEventReflection {
         }
     }
 
-    private static final class GateException extends Exception {
-        GateException(String message) {
-            super(message);
-        }
-    }
 
     private static final class EventRef {
         final int index;
@@ -158,15 +146,7 @@ final class AudioEventReflection {
     private AudioEventReflection() {}
 
     static void runOnDocumentThread(Runnable runnable) throws Exception {
-        Class<?> gfiClass = Class.forName("com.bitwig.flt.app.GFi");
-        Object app = gfiClass.getMethod("ZUz").invoke(null);
-        Method isEdt = gfiClass.getMethod("isEventDispatchThread");
-        if (Boolean.TRUE.equals(isEdt.invoke(app))) {
-            runnable.run();
-            return;
-        }
-        Method async = gfiClass.getMethod("asyncExec", Runnable.class);
-        async.invoke(app, runnable);
+        DocumentThread.runNow(runnable);
     }
 
     static Result executeTempo(
@@ -217,56 +197,37 @@ final class AudioEventReflection {
             }
 
             ClassLoader loader = ctx.document.getClass().getClassLoader();
-            Class<?> ekeClass = Class.forName("com.bitwig.ramona.core.Eke", false, loader);
-            Class<?> zabClass = Class.forName("com.bitwig.ramona.core.zab", false, loader);
-            Class<?> e1rClass = Class.forName("e1r", false, loader);
-            Class<?> bnpClass = Class.forName("bNp", false, loader);
-            Class<?> b1hClass = Class.forName("B1h", false, loader);
-            Class<?> kfjClass = Class.forName("KFJ", false, loader);
-            if (!zabClass.isInstance(ctx.document)) {
-                return fail(501, "reflection_unavailable", "document is not a ramona zab context");
-            }
+            Class<?> kfjClass = ReflectionRuntime.classFor("KFJ", loader);
+            Method b1hApply = ReflectionRuntime.resolveOp("tempo.apply", loader);
 
-            // bNp(e1r) is Bitwig's empty Eke listener used by the clip operation.
-            Constructor<?> ctor = bnpClass.getDeclaredConstructor(e1rClass);
-            ctor.setAccessible(true);
-            Object eke = ctor.newInstance((Object) null);
-            Method start = ekeClass.getMethod("vyf", zabClass, String.class);
-            Method commit = ekeClass.getMethod("v3W");
-
-            // CtZ.idt() is what lC2/e1r call before starting the change gesture.
-            callOptional(ctx.document, "idt");
-
-            boolean started = Boolean.TRUE.equals(start.invoke(eke, ctx.document, TEMPO_UNDO_LABEL));
-            if (!started) {
+            UndoTransaction tx;
+            try {
+                tx = UndoTransaction.begin(ctx.document, TEMPO_UNDO_LABEL);
+            } catch (UndoTransaction.Refused r) {
                 return fail(409, "undo_refused", "Bitwig's edit transaction refused to start");
             }
-
-            Method b1hApply = b1hClass.getMethod("vyf", List.class, kfjClass, double.class, boolean.class);
+            boolean started = true;
             boolean committed = false;
             try {
                 for (EventRef ref : refs) {
                     if (eventIndex >= 0 && ref.index != eventIndex) continue;
                     if (!kfjClass.isInstance(ref.content)) {
+                        tx.abortQuietly();
                         return fail(501, "reflection_unavailable", "unexpected clip content class: " + ref.content.getClass().getName());
                     }
                     b1hApply.invoke(null, List.of(ref.event), ref.content, tempo, keepEnd);
                 }
             } catch (Throwable t) {
-                try {
-                    commit.invoke(eke);
-                } catch (Throwable ignored) {
-                    // best effort to leave the undo stack consistent
-                }
+                tx.abortQuietly();
                 return fail(500, "apply_failed", t.getClass().getSimpleName() + ": " + t.getMessage());
             }
-            committed = Boolean.TRUE.equals(commit.invoke(eke));
+            committed = tx.commit();
 
             List<Map<String, Object>> after = readEvents(ctx.clip);
             boolean verified = isTempoVerified(after, selected, tempo);
             return new Result(200, response(true, arranger, clipClass, apply, tempo, keepEnd,
                     new Object[] {TEMPO_UNDO_LABEL, started, committed}, before, after, verified));
-        } catch (GateException e) {
+        } catch (ReflectionUnavailable e) {
             return fail(501, "reflection_unavailable", e.getMessage());
         } catch (IllegalArgumentException e) {
             return fail(400, "bad_request", e.getMessage());
@@ -345,15 +306,7 @@ final class AudioEventReflection {
             }
 
             ClassLoader loader = ctx.document.getClass().getClassLoader();
-            Class<?> ekeClass = Class.forName("com.bitwig.ramona.core.Eke", false, loader);
-            Class<?> zabClass = Class.forName("com.bitwig.ramona.core.zab", false, loader);
-            Class<?> e1rClass = Class.forName("e1r", false, loader);
-            Class<?> bnpClass = Class.forName("bNp", false, loader);
-            Class<?> b1hClass = Class.forName("B1h", false, loader);
-            Class<?> kfjClass = Class.forName("KFJ", false, loader);
-            if (!zabClass.isInstance(ctx.document)) {
-                return fail(501, "reflection_unavailable", "document is not a ramona zab context");
-            }
+            Class<?> kfjClass = ReflectionRuntime.classFor("KFJ", loader);
 
             // Resolve enums before starting the transaction so unknown names fail cleanly.
             Object modeEnum = patch.mode == null ? null : enumValue(loader, "xNw", patch.mode);
@@ -365,18 +318,6 @@ final class AudioEventReflection {
             Object warpGrainSize = patch.warpGrainSize == null ? null : enumValue(loader, "j1w", patch.warpGrainSize);
             Object warpTailMode = patch.warpTailMode == null ? null : enumValue(loader, "FhA", patch.warpTailMode);
 
-            Constructor<?> ctor = bnpClass.getDeclaredConstructor(e1rClass);
-            ctor.setAccessible(true);
-            Object eke = ctor.newInstance((Object) null);
-            Method start = ekeClass.getMethod("vyf", zabClass, String.class);
-            Method commit = ekeClass.getMethod("v3W");
-
-            callOptional(ctx.document, "idt");
-            boolean started = Boolean.TRUE.equals(start.invoke(eke, ctx.document, label));
-            if (!started) {
-                return fail(409, "undo_refused", "Bitwig's edit transaction refused to start");
-            }
-
             if (patch.hasTempo) {
                 for (EventRef ref : refs) {
                     if (!selected.contains(ref.index)) continue;
@@ -386,7 +327,14 @@ final class AudioEventReflection {
                 }
             }
 
-            Method b1hApply = b1hClass.getMethod("vyf", List.class, kfjClass, double.class, boolean.class);
+            Method b1hApply = ReflectionRuntime.resolveOp("tempo.apply", loader);
+            UndoTransaction tx;
+            try {
+                tx = UndoTransaction.begin(ctx.document, label);
+            } catch (UndoTransaction.Refused r) {
+                return fail(409, "undo_refused", "Bitwig's edit transaction refused to start");
+            }
+            boolean started = true;
             boolean committed = false;
             try {
                 for (EventRef ref : refs) {
@@ -395,21 +343,17 @@ final class AudioEventReflection {
                             preserveTransients, transientRate, warpGrainSize, warpTailMode, b1hApply);
                 }
             } catch (Throwable t) {
-                try {
-                    commit.invoke(eke);
-                } catch (Throwable ignored) {
-                    // best effort to leave the undo stack consistent
-                }
+                tx.abortQuietly();
                 return fail(500, "apply_failed", t.getClass().getSimpleName() + ": " + t.getMessage());
             }
-            committed = Boolean.TRUE.equals(commit.invoke(eke));
+            committed = tx.commit();
 
             List<Map<String, Object>> after = readEvents(ctx.clip);
             boolean verified = verifyPatch(after, selected, patch);
             List<Map<String, Object>> warnings = modeWarnings(after, selected, patch, true);
             return new Result(200, eventsResponse(true, arranger, clipClass, apply, label, selected, patch,
                     new Object[] {label, started, committed}, before, after, verified, warnings));
-        } catch (GateException e) {
+        } catch (ReflectionUnavailable e) {
             return fail(501, "reflection_unavailable", e.getMessage());
         } catch (IllegalArgumentException e) {
             return fail(400, "bad_request", e.getMessage());
@@ -656,7 +600,7 @@ final class AudioEventReflection {
             Map<String, Object> clip = readContainer(ctx.clip);
             int idx = refreshedClipIndex(target, ctx.clip);
             return new Result(200, containerReadResponse(target, idx, clip, List.of()));
-        } catch (GateException e) {
+        } catch (ReflectionUnavailable e) {
             return fail(501, "reflection_unavailable", e.getMessage());
         } catch (IllegalArgumentException e) {
             return fail(400, "bad_request", e.getMessage());
@@ -730,26 +674,13 @@ final class AudioEventReflection {
                 if (overlap != null) return overlap;
             }
 
-            ClassLoader loader = ctx.document.getClass().getClassLoader();
-            Class<?> ekeClass = Class.forName("com.bitwig.ramona.core.Eke", false, loader);
-            Class<?> zabClass = Class.forName("com.bitwig.ramona.core.zab", false, loader);
-            Class<?> e1rClass = Class.forName("e1r", false, loader);
-            Class<?> bnpClass = Class.forName("bNp", false, loader);
-            if (!zabClass.isInstance(ctx.document)) {
-                return fail(501, "reflection_unavailable", "document is not a ramona zab context");
-            }
-            Constructor<?> ctor = bnpClass.getDeclaredConstructor(e1rClass);
-            ctor.setAccessible(true);
-            Object eke = ctor.newInstance((Object) null);
-            Method start = ekeClass.getMethod("vyf", zabClass, String.class);
-            Method commit = ekeClass.getMethod("v3W");
-
-            callOptional(ctx.document, "idt");
-            boolean started = Boolean.TRUE.equals(start.invoke(eke, ctx.document, label));
-            if (!started) {
+            UndoTransaction tx;
+            try {
+                tx = UndoTransaction.begin(ctx.document, label);
+            } catch (UndoTransaction.Refused r) {
                 return fail(409, "undo_refused", "Bitwig's edit transaction refused to start");
             }
-
+            boolean started = true;
             boolean committed = false;
             try {
                 Object ion = clipIon(ctx.clip);
@@ -786,14 +717,10 @@ final class AudioEventReflection {
                     call(ctx.clip, "Jfu", newLength);
                 }
             } catch (Throwable t) {
-                try {
-                    commit.invoke(eke);
-                } catch (Throwable ignored) {
-                    // best effort to leave the undo stack consistent
-                }
+                tx.abortQuietly();
                 return fail(500, "apply_failed", t.getClass().getSimpleName() + ": " + t.getMessage());
             }
-            committed = Boolean.TRUE.equals(commit.invoke(eke));
+            committed = tx.commit();
 
             Map<String, Object> after = readContainer(ctx.clip);
             List<Map<String, Object>> warnings = new ArrayList<>();
@@ -837,7 +764,7 @@ final class AudioEventReflection {
             return new Result(200, containerResponse(target, newIdx, target.arrangerClipIndex,
                     String.valueOf(after.get("clipClass")), true, label,
                     new Object[] {label, started, committed}, before, after, verified, warnings));
-        } catch (GateException e) {
+        } catch (ReflectionUnavailable e) {
             return fail(501, "reflection_unavailable", e.getMessage());
         } catch (IllegalArgumentException e) {
             return fail(400, "bad_request", e.getMessage());
@@ -1031,7 +958,10 @@ final class AudioEventReflection {
             if (ctx.clip == null) return fail(404, "no_clip", "launcher slot has no clip");
             String clipClass = ctx.clip.getClass().getSimpleName();
             boolean audio = callOptional(ctx.clip, "d3I") != null;
-            if (audio || !"wH2".equals(clipClass)) {
+            Class<?> noteClipClass = ReflectionRuntime.classForOptional(
+                    "wH2", ctx.clip.getClass().getClassLoader());
+            boolean notesClip = noteClipClass != null && noteClipClass.isInstance(ctx.clip);
+            if (audio || !notesClip) {
                 return fail(400, "not_notes_clip",
                         "offline print supports Bitwig notes clips only (slot clip class " + clipClass
                                 + "); use mode=realtime for audio clips");
@@ -1093,25 +1023,14 @@ final class AudioEventReflection {
             }
 
             ClassLoader loader = ctx.document.getClass().getClassLoader();
-            Class<?> ekeClass = Class.forName("com.bitwig.ramona.core.Eke", false, loader);
-            Class<?> zabClass = Class.forName("com.bitwig.ramona.core.zab", false, loader);
-            Class<?> e1rClass = Class.forName("e1r", false, loader);
-            Class<?> bnpClass = Class.forName("bNp", false, loader);
-            if (!zabClass.isInstance(ctx.document)) {
-                return fail(501, "reflection_unavailable", "document is not a ramona zab context");
-            }
-            Constructor<?> ctor = bnpClass.getDeclaredConstructor(e1rClass);
-            ctor.setAccessible(true);
-            Object eke = ctor.newInstance((Object) null);
-            Method start = ekeClass.getMethod("vyf", zabClass, String.class);
-            Method commit = ekeClass.getMethod("v3W");
             String label = "Print Launcher Clip (Offline)";
-
-            callOptional(ctx.document, "idt");
-            boolean started = Boolean.TRUE.equals(start.invoke(eke, ctx.document, label));
-            if (!started) {
+            UndoTransaction tx;
+            try {
+                tx = UndoTransaction.begin(ctx.document, label);
+            } catch (UndoTransaction.Refused r) {
                 return fail(409, "undo_refused", "Bitwig's edit transaction refused to start");
             }
+            boolean started = true;
 
             Object newClip = null;
             boolean committed = false;
@@ -1122,17 +1041,15 @@ final class AudioEventReflection {
                     try {
                         call(playlist, "TaW", startBeats, endBeats);
                     } catch (NoSuchMethodException e) {
-                        Class<?> apiTrackClass = Class.forName(
-                                "com.bitwig.flt.document.api.document.ApiTrack", true, loader);
-                        Class<?> cyGClass = Class.forName("cyG", false, loader);
+                        Class<?> apiTrackClass = ReflectionRuntime.classFor("ApiTrack", loader, true);
+                        Class<?> cyGClass = ReflectionRuntime.classFor("cyG", loader);
                         Object apiTrack = apiTrackClass.getConstructor(cyGClass).newInstance(trackTarget);
                         Object apiTimeline = call(apiTrack, "clipTimeline");
                         call(apiTimeline, "clearTime", startBeats, endBeats);
                     }
                 }
 
-                Class<?> wH2Class = Class.forName("wH2", false, loader);
-                newClip = wH2Class.getMethod("vyf", double.class, double.class)
+                newClip = ReflectionRuntime.resolveOp("notes.create", loader)
                         .invoke(null, 0.0, 1.0);
                 call(newClip, "FMm", startBeats);
                 call(newClip, "Jfu", durationBeats);
@@ -1167,14 +1084,10 @@ final class AudioEventReflection {
                     if (n.muted) callOptional(note, "Jfu", true);
                 }
             } catch (Throwable t) {
-                try {
-                    commit.invoke(eke);
-                } catch (Throwable ignored) {
-                    // best effort to leave the undo stack consistent
-                }
+                tx.abortQuietly();
                 return fail(500, "apply_failed", t.getClass().getSimpleName() + ": " + t.getMessage());
             }
-            committed = Boolean.TRUE.equals(commit.invoke(eke));
+            committed = tx.commit();
 
             List<Object> afterClips = arrangerClipsForTrack(trackTarget);
             int newIndex = -1;
@@ -1213,7 +1126,7 @@ final class AudioEventReflection {
                     sourceName, source, sourceNotes.size(), startBeats, endBeats,
                     durationBeats, outputName, outputNotes.size(), overlaps, replaceOverlapping,
                     output, new Object[] {label, started, committed}, verified, warnings)));
-        } catch (GateException e) {
+        } catch (ReflectionUnavailable e) {
             return fail(501, "reflection_unavailable", e.getMessage());
         } catch (IllegalArgumentException e) {
             return fail(400, "bad_request", e.getMessage());
@@ -1223,13 +1136,15 @@ final class AudioEventReflection {
     }
 
     static String gateStatus(ControllerHost host) {
-        try {
-            checkGate(host);
-            return "{\"ok\":true,\"available\":true,\"hostJarSha256\":" + Json.quote(EXPECTED_HOST_JAR_SHA256) + "}";
-        } catch (GateException e) {
-            return "{\"ok\":true,\"available\":false,\"reason\":" + Json.quote(e.getMessage())
-                    + ",\"expectedHostJarSha256\":" + Json.quote(EXPECTED_HOST_JAR_SHA256) + "}";
-        }
+        return ReflectionRuntime.gateStatusJson(host);
+    }
+
+    static String capabilitiesJson(ControllerHost host) {
+        return ReflectionRuntime.capabilitiesJson(host);
+    }
+
+    static String reflectionSummaryJson(ControllerHost host) {
+        return ReflectionRuntime.summaryJson(host);
     }
 
     private static final class ClipContext {
@@ -1288,9 +1203,14 @@ final class AudioEventReflection {
                 return new ClipContext(null, null,
                         fail(404, "no_clip", "could not resolve an internal audio clip from the proxy"));
             }
+            if (requireAudio && callOptional(clip, "d3I") == null) {
+                return new ClipContext(clip, null,
+                        fail(400, "not_audio_clip", "clip " + clip.getClass().getSimpleName()
+                                + " is not an audio clip"));
+            }
             Object document = findField(host, "mDocument");
             if (document == null) {
-                Object doc = callOptional(clip, "yFC", Class.forName("com.bitwig.flt.document.core.iface.TEy"));
+                Object doc = callOptional(clip, "yFC", ReflectionRuntime.classFor("TEy", null));
                 document = doc;
             }
             if (document == null) {
@@ -1339,6 +1259,10 @@ final class AudioEventReflection {
     }
 
     private static Object clipIon(Object clip) throws Exception {
+        if (ReflectionRuntime.hasOp("clip.cueTimeline")) {
+            Object ion = ReflectionRuntime.invokeOp("clip.cueTimeline", clip, clip.getClass().getClassLoader());
+            if (ion != null) return ion;
+        }
         Object parent = call(clip, "Tn");
         return call(parent, "Tn");
     }
@@ -1422,50 +1346,13 @@ final class AudioEventReflection {
                 && Math.abs(actual - expected) <= tolerance;
     }
 
-    private static void checkGate(ControllerHost host) throws GateException {
-        String cached = cachedGateError;
-        if (cached != null) throw new GateException(cached);
-        String actual;
-        try {
-            actual = sha256(hostJarPath(host));
-        } catch (Exception e) {
-            cachedGateError = "cannot hash host jar: " + e;
-            throw new GateException(cachedGateError);
-        }
-        if (!EXPECTED_HOST_JAR_SHA256.equalsIgnoreCase(actual)) {
-            cachedGateError = "host bitwig.jar sha256 " + actual
-                    + " does not match supported Bitwig 5.2 build " + EXPECTED_HOST_JAR_SHA256;
-            throw new GateException(cachedGateError);
-        }
-    }
-
-    private static Path hostJarPath(ControllerHost host) {
-        try {
-            if (host.getClass().getProtectionDomain() != null
-                    && host.getClass().getProtectionDomain().getCodeSource() != null) {
-                URI uri = host.getClass().getProtectionDomain().getCodeSource().getLocation().toURI();
-                Path p = Paths.get(uri);
-                if (Files.isRegularFile(p)) return p;
-            }
-        } catch (Exception ignored) {
-            // fall through
-        }
-        String root = System.getProperty("installationRoot", "/opt/bitwig-studio");
-        return Paths.get(root, "bin", "bitwig.jar");
-    }
-
-    private static String sha256(Path path) throws Exception {
-        MessageDigest digest = MessageDigest.getInstance("SHA-256");
-        byte[] buf = new byte[65536];
-        try (InputStream in = Files.newInputStream(path)) {
-            int n;
-            while ((n = in.read(buf)) > 0) digest.update(buf, 0, n);
-        }
-        return HexFormat.of().formatHex(digest.digest());
+    private static void checkGate(ControllerHost host) {
+        ReflectionRuntime.require(host);
     }
 
     private static List<Object> clipContentObjects(Object clip) throws Exception {
-        Object content = call(clip, "d3I");
+        Object content = callOptional(clip, "d3I");
+        if (content == null) return new ArrayList<>();
         List<?> list = asList(call(content, "MYv"));
         return new ArrayList<>(list);
     }
@@ -1529,7 +1416,7 @@ final class AudioEventReflection {
             root.put("ok", true);
             root.put("tracks", trackRows);
             return new Result(200, jsonValue(root));
-        } catch (GateException e) {
+        } catch (ReflectionUnavailable e) {
             return fail(501, "reflection_unavailable", e.getMessage());
         } catch (Throwable t) {
             return fail(500, "reflection_error", t.getClass().getSimpleName() + ": " + t.getMessage());
@@ -1607,6 +1494,28 @@ final class AudioEventReflection {
                 row.put("warpPoints", first.get("warpPoints"));
                 row.put("raw", first.get("raw"));
                 row.put("reverse", first.get("reverse"));
+            }
+        } else if (clip != null) {
+            try {
+                List<SourceNote> notes = readNoteClipNotes(clip);
+                row.put("noteCount", notes.size());
+                if (includeEvents) {
+                    List<Map<String, Object>> noteRows = new ArrayList<>();
+                    for (SourceNote n : notes) {
+                        Map<String, Object> nr = new LinkedHashMap<>();
+                        nr.put("channel", n.channel);
+                        nr.put("key", n.key);
+                        nr.put("startBeats", n.start);
+                        nr.put("durationBeats", n.duration);
+                        nr.put("velocity", n.velocity);
+                        nr.put("offVelocity", n.offVelocity);
+                        nr.put("muted", n.muted);
+                        noteRows.add(nr);
+                    }
+                    row.put("notes", noteRows);
+                }
+            } catch (Throwable t) {
+                row.put("noteError", t.getClass().getSimpleName() + ": " + t.getMessage());
             }
         }
         return row;
@@ -1744,6 +1653,11 @@ final class AudioEventReflection {
             }
         } catch (Throwable ignored) {
             // diagnostics only
+        }
+        String path = eventSourceFilePath(event);
+        if (path != null && !path.isBlank()) {
+            int slash = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'));
+            return slash >= 0 && slash + 1 < path.length() ? path.substring(slash + 1) : path;
         }
         return "";
     }
@@ -2240,15 +2154,7 @@ final class AudioEventReflection {
     }
 
     private static Object enumValue(ClassLoader loader, String className, String name) throws Exception {
-        if (name == null) return null;
-        Class<?> c = Class.forName(className, false, loader);
-        try {
-            @SuppressWarnings({"unchecked", "rawtypes"})
-            Object value = Enum.valueOf((Class) c, name.trim().toUpperCase(java.util.Locale.ROOT));
-            return value;
-        } catch (IllegalArgumentException e) {
-            throw new IllegalArgumentException("unsupported " + className + " value '" + name + "'");
-        }
+        return Symbols.enumValue(loader, className, name);
     }
 
     private static String enumName(Object value) {
@@ -2383,113 +2289,19 @@ final class AudioEventReflection {
     }
 
     private static Object findField(Object target, String name) {
-        if (target == null) return null;
-        for (Class<?> c = target.getClass(); c != null; c = c.getSuperclass()) {
-            try {
-                Field f = c.getDeclaredField(name);
-                f.setAccessible(true);
-                return f.get(target);
-            } catch (NoSuchFieldException ignored) {
-                // keep walking
-            } catch (Throwable t) {
-                return null;
-            }
-        }
-        return null;
+        return Symbols.findField(target, name);
     }
 
     private static Object callOptional(Object target, String name, Object... args) {
-        try {
-            return call(target, name, args);
-        } catch (Throwable ignored) {
-            return null;
-        }
+        return Symbols.callOptional(target, name, args);
     }
 
     private static Object call(Object target, String name, Object... args) throws Exception {
-        if (target == null) throw new NullPointerException("target is null for " + name);
-        Method m = findMethod(target.getClass(), name, args);
-        if (m == null) throw new NoSuchMethodException(target.getClass().getName() + "." + name + "/" + args.length);
-        m.setAccessible(true);
-        return m.invoke(target, args);
-    }
-
-    private static Method findMethod(Class<?> start, String name, Object... args) {
-        Method best = null;
-        int bestScore = Integer.MAX_VALUE;
-        for (Class<?> c = start; c != null; c = c.getSuperclass()) {
-            for (Method m : c.getDeclaredMethods()) {
-                if (!m.getName().equals(name) || m.getParameterCount() != args.length) continue;
-                int score = score(m.getParameterTypes(), args);
-                if (score >= 0 && score < bestScore) {
-                    best = m;
-                    bestScore = score;
-                }
-            }
-        }
-        if (best != null) return best;
-        for (Method m : start.getMethods()) {
-            if (!m.getName().equals(name) || m.getParameterCount() != args.length) continue;
-            int score = score(m.getParameterTypes(), args);
-            if (score >= 0 && score < bestScore) {
-                best = m;
-                bestScore = score;
-            }
-        }
-        return best;
-    }
-
-    private static int score(Class<?>[] paramTypes, Object[] args) {
-        int total = 0;
-        for (int i = 0; i < paramTypes.length; i++) {
-            Class<?> p = paramTypes[i];
-            Object a = args[i];
-            if (a == null) {
-                if (p.isPrimitive()) return -1;
-                total += 2;
-                continue;
-            }
-            Class<?> aClass = a.getClass();
-            if (p.equals(aClass)) {
-                // exact reference match
-            } else if (p.isInstance(a)) {
-                total += 1;
-            } else if (p.isPrimitive() && wrapper(p).equals(aClass)) {
-                // exact primitive match
-            } else if (p.isPrimitive() && a instanceof Number && isNumeric(p)) {
-                total += 2;
-            } else {
-                return -1;
-            }
-        }
-        return total;
-    }
-
-    private static Class<?> wrapper(Class<?> primitive) {
-        if (primitive == boolean.class) return Boolean.class;
-        if (primitive == byte.class) return Byte.class;
-        if (primitive == short.class) return Short.class;
-        if (primitive == int.class) return Integer.class;
-        if (primitive == long.class) return Long.class;
-        if (primitive == float.class) return Float.class;
-        if (primitive == double.class) return Double.class;
-        if (primitive == char.class) return Character.class;
-        return primitive;
-    }
-
-    private static boolean isNumeric(Class<?> p) {
-        return p == byte.class || p == short.class || p == int.class || p == long.class
-                || p == float.class || p == double.class;
+        return Symbols.call(target, name, args);
     }
 
     private static List<?> asList(Object value) {
-        if (value instanceof List<?> list) return list;
-        if (value instanceof Iterable<?> it) {
-            List<Object> out = new ArrayList<>();
-            for (Object o : it) out.add(o);
-            return out;
-        }
-        throw new IllegalArgumentException("expected List, got " + (value == null ? "null" : value.getClass().getName()));
+        return Symbols.asList(value);
     }
 
     private static double number(Object target, String name) throws Exception {

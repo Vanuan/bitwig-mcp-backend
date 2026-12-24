@@ -29,6 +29,8 @@ import com.bitwig.extension.controller.api.TrackBank;
 import com.bitwig.extension.controller.api.Transport;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import dev.drumsmcp.reflect.HostGate;
+import dev.drumsmcp.reflect.HostProfile;
 
 import java.io.File;
 import java.io.IOException;
@@ -48,6 +50,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /**
  * DrumsMCP Bridge v1.
@@ -56,8 +59,24 @@ import java.util.function.Consumer;
  * operation is serialized through a single-flight FIFO queue.
  */
 public final class DrumsMCPExtension extends ControllerExtension {
-    private static final int PORT = 8182;
-    private static final String BRIDGE_VERSION = "1.18.0";
+    private static final int PORT = resolvePort();
+    private static final String BRIDGE_VERSION = "1.21.0";
+
+    private static int resolvePort() {
+        String value = System.getProperty("drumsmcp.port");
+        if (value == null || value.isBlank()) value = System.getenv("DRUMSMCP_PORT");
+        if (value != null && !value.isBlank()) {
+            try {
+                int port = Integer.parseInt(value.trim());
+                if (port > 0 && port < 65536) return port;
+            } catch (NumberFormatException ignored) {
+                // fall back to the default port
+            }
+        }
+        return 8182;
+    }
+    /** Versions that expose the experimental, profile-gated reflection endpoints. */
+    private static final String[] REFLECTION_ENDPOINT_VERSIONS = {"5.2", "6.1.10"};
     private static final int TRACK_BANK_SIZE = 64;
     private static final int SCENE_BANK_SIZE = 16;
     private static final int DEVICE_BANK_SIZE = 8;
@@ -78,6 +97,33 @@ public final class DrumsMCPExtension extends ControllerExtension {
     private Transport transport;
     private Application application;
     private Project project;
+    // --- Poly Grid safety guards -------------------------------------
+    // Empirically, inspecting a grid after in-session mutation (or even at some
+    // points after reload) can lead Bitwig's save serializer to crash with an
+    // HMn.caD NullPointerException. Track mutated/quarantined grid targets and
+    // clear them only when the project is saved/reloaded (isModified == false)
+    // or switched. See docs/spikes/grid-module-reflection-5.2.md.
+    private final java.util.Set<String> gridMutatedKeys = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private final java.util.Set<String> gridQuarantineKeys = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private volatile String gridGuardProject = null;
+    private final java.util.Map<String, WatchSnapshot> watchSnapshots = new java.util.concurrent.ConcurrentHashMap<>();
+
+    private static final class WatchSnapshot {
+        final int trackIndex;
+        final int deviceIndex;
+        final String deviceName;
+        final List<String> paths;
+        final Map<String, String> values;
+
+        WatchSnapshot(int trackIndex, int deviceIndex, String deviceName,
+                      List<String> paths, Map<String, String> values) {
+            this.trackIndex = trackIndex;
+            this.deviceIndex = deviceIndex;
+            this.deviceName = deviceName;
+            this.paths = paths;
+            this.values = values;
+        }
+    }
 
     private CursorTrack cursorTrack;
     private PinnableCursorClip cursorClip;
@@ -115,6 +161,9 @@ public final class DrumsMCPExtension extends ControllerExtension {
     @Override
     public void init() {
         transport = host.createTransport();
+        transport.isArrangerLoopEnabled().markInterested();
+        transport.arrangerLoopStart().markInterested();
+        transport.arrangerLoopDuration().markInterested();
         application = host.createApplication();
         project = host.getProject();
         application.projectName().markInterested();
@@ -300,6 +349,9 @@ public final class DrumsMCPExtension extends ControllerExtension {
         }
 
         try {
+            // Select the active reflection profile before any HTTP handler (or the
+            // document-thread dispatcher) can lazily resolve host symbols.
+            HostGate.inspect(host);
             server = HttpServer.create(new InetSocketAddress("127.0.0.1", PORT), 0);
             httpExecutor = Executors.newCachedThreadPool(r -> {
                 Thread t = new Thread(r, "drumsmcp-http");
@@ -308,6 +360,7 @@ public final class DrumsMCPExtension extends ControllerExtension {
             });
             server.setExecutor(httpExecutor);
             server.createContext("/v1/health", ex -> dispatch(ex, this::handleHealth));
+            server.createContext("/v1/capabilities", ex -> dispatch(ex, this::handleCapabilities));
             server.createContext("/v1/project", ex -> dispatch(ex, this::handleProject));
             server.createContext("/v1/session", ex -> dispatch(ex, this::handleSession));
             server.createContext("/v1/track/create", ex -> dispatch(ex, this::handleTrackCreate));
@@ -315,6 +368,7 @@ public final class DrumsMCPExtension extends ControllerExtension {
             server.createContext("/v1/track/delete", ex -> dispatch(ex, this::handleTrackDelete));
             server.createContext("/v1/track/state", ex -> dispatch(ex, this::handleTrackState));
             server.createContext("/v1/track/drum-machine", ex -> dispatch(ex, this::handleTrackDrumMachine));
+            server.createContext("/v1/track/device", ex -> dispatch(ex, this::handleTrackDevice));
             server.createContext("/v1/track/drum-pad/sample", ex -> dispatch(ex, this::handleDrumPadSample));
             server.createContext("/v1/track/drum-pad/device", ex -> dispatch(ex, this::handlePadDevice));
             server.createContext("/v1/pad/params", ex -> dispatch(ex, this::handlePadParams));
@@ -325,11 +379,9 @@ public final class DrumsMCPExtension extends ControllerExtension {
             server.createContext("/v1/clip/grid", ex -> dispatch(ex, this::handleGrid));
             server.createContext("/v1/clip/import", ex -> dispatch(ex, this::handleImport));
             server.createContext("/v1/clip/properties", ex -> dispatch(ex, this::handleClipProperties));
-            server.createContext("/v1/5.2/clip/tempo", ex -> dispatch(ex, this::handleClipTempo));
-            server.createContext("/v1/5.2/clip/audio-events", ex -> dispatch(ex, this::handleAudioEvents));
-            server.createContext("/v1/5.2/clip/container", ex -> dispatch(ex, this::handleClipContainer));
-            server.createContext("/v1/5.2/arranger/clips", ex -> dispatch(ex, this::handleArrangerClips));
-            server.createContext("/v1/5.2/arranger/clip/print", ex -> dispatch(ex, this::handleArrangerPrint));
+            for (String version : REFLECTION_ENDPOINT_VERSIONS) {
+                registerReflectionRoutes(server, version);
+            }
             server.createContext("/v1/clip", ex -> dispatch(ex, this::handleClipDelete));
             server.createContext("/v1/transport", ex -> dispatch(ex, this::handleTransport));
             server.createContext("/v1/scene", ex -> dispatch(ex, this::handleScene));
@@ -503,6 +555,57 @@ public final class DrumsMCPExtension extends ControllerExtension {
 
     private interface Handler {
         void handle(HttpExchange ex) throws Exception;
+    }
+
+    private void registerReflectionRoutes(HttpServer server, String version) {
+        server.createContext("/v1/" + version + "/clip/tempo",
+                ex -> dispatchVersioned(ex, version, this::handleClipTempo));
+        server.createContext("/v1/" + version + "/clip/audio-events",
+                ex -> dispatchVersioned(ex, version, this::handleAudioEvents));
+        server.createContext("/v1/" + version + "/clip/container",
+                ex -> dispatchVersioned(ex, version, this::handleClipContainer));
+        server.createContext("/v1/" + version + "/arranger/clips",
+                ex -> dispatchVersioned(ex, version, this::handleArrangerClips));
+        server.createContext("/v1/" + version + "/arranger/clip/print",
+                ex -> dispatchVersioned(ex, version, this::handleArrangerPrint));
+        server.createContext("/v1/" + version + "/pad/grid",
+                ex -> dispatchVersioned(ex, version, this::handlePadGrid));
+        server.createContext("/v1/" + version + "/device/probe",
+                ex -> dispatchVersioned(ex, version, this::handleDeviceProbe));
+        server.createContext("/v1/" + version + "/device/watch",
+                ex -> dispatchVersioned(ex, version, this::handleDeviceWatch));
+        server.createContext("/v1/" + version + "/device/voicing",
+                ex -> dispatchVersioned(ex, version, this::handleDeviceVoicing));
+        server.createContext("/v1/" + version + "/device/modulation",
+                ex -> dispatchVersioned(ex, version, this::handleDeviceModulation));
+    }
+
+    /**
+     * Versioned reflection URLs must target the running host's version family;
+     * otherwise fail closed instead of silently running another version's profile.
+     */
+    private void dispatchVersioned(HttpExchange ex, String requestedVersion, Handler handler) {
+        String hostVersion = "";
+        try {
+            hostVersion = host.getHostVersion();
+        } catch (Throwable ignored) {
+            // best effort; cannot verify -> keep legacy behavior
+        }
+        if (!hostVersion.isEmpty() && !HostProfile.versionCompatible(requestedVersion, hostVersion)) {
+            String body = "{\"ok\":false,\"error\":\"version_mismatch\""
+                    + ",\"message\":" + Json.quote("endpoint /v1/" + requestedVersion
+                            + "/... requires Bitwig " + requestedVersion + "; host reports " + hostVersion)
+                    + ",\"requestedVersion\":" + Json.quote(requestedVersion)
+                    + ",\"hostVersion\":" + Json.quote(hostVersion)
+                    + "}";
+            try {
+                respond(ex, 409, body);
+            } catch (IOException ignored) {
+                // already closed
+            }
+            return;
+        }
+        dispatch(ex, handler);
     }
 
     private void dispatch(HttpExchange ex, Handler handler) {
@@ -901,12 +1004,34 @@ public final class DrumsMCPExtension extends ControllerExtension {
         } catch (Throwable ignored) {
             // best effort
         }
+        boolean loopEnabled = false;
+        double loopStart = 0.0;
+        double loopDuration = 0.0;
+        try {
+            loopEnabled = transport.isArrangerLoopEnabled().get();
+        } catch (Throwable ignored) {
+            // best effort
+        }
+        try {
+            loopStart = transport.arrangerLoopStart().get();
+        } catch (Throwable ignored) {
+            // best effort
+        }
+        try {
+            loopDuration = transport.arrangerLoopDuration().get();
+        } catch (Throwable ignored) {
+            // best effort
+        }
         return "{\"playing\":" + transport.isPlaying().get()
                 + ",\"positionBeats\":" + fmt(positionBeats)
                 + ",\"arrangerRecordEnabled\":" + arrangerRecord
                 + ",\"tempo\":" + fmt(bpm)
                 + ",\"tempoDisplayed\":" + Json.quote(bpmDisp)
-                + ",\"timeSignature\":" + Json.quote(transport.timeSignature().get()) + "}";
+                + ",\"timeSignature\":" + Json.quote(transport.timeSignature().get())
+                + ",\"arrangerLoopEnabled\":" + loopEnabled
+                + ",\"arrangerLoopStart\":" + fmt(loopStart)
+                + ",\"arrangerLoopDuration\":" + fmt(loopDuration)
+                + ",\"arrangerLoopEnd\":" + fmt(loopStart + loopDuration) + "}";
     }
 
     private String currentRemotePageName() {
@@ -960,9 +1085,29 @@ public final class DrumsMCPExtension extends ControllerExtension {
             sb.append(",\"thread\":").append(Json.quote(Thread.currentThread().getName()));
             sb.append(",\"port\":").append(PORT);
             sb.append(",\"transport\":").append(transportStateJson());
+            sb.append(",\"reflection\":").append(AudioEventReflection.reflectionSummaryJson(host));
             sb.append('}');
             p.complete(sb.toString());
         }, 4000L);
+        respond(ex, r.status, r.body);
+    }
+
+    // ------------------------------------------------------------------
+    // GET /v1/capabilities
+    // ------------------------------------------------------------------
+
+    private void handleCapabilities(HttpExchange ex) throws Exception {
+        if (!requireMethod(ex, "GET")) return;
+        Resp r = callOnBitwig(p -> {
+            String body = "{\"ok\":true"
+                    + ",\"bridgeVersion\":" + Json.quote(BRIDGE_VERSION)
+                    + ",\"host\":{\"product\":" + Json.quote(host.getHostProduct())
+                    + ",\"version\":" + Json.quote("bitwig-" + host.getHostVersion())
+                    + ",\"apiVersion\":" + host.getHostApiVersion() + "}"
+                    + ",\"reflection\":" + AudioEventReflection.capabilitiesJson(host)
+                    + "}";
+            p.complete(body);
+        }, 5000L);
         respond(ex, r.status, r.body);
     }
 
@@ -1342,21 +1487,25 @@ public final class DrumsMCPExtension extends ControllerExtension {
     // ------------------------------------------------------------------
 
     private void completeTrackState(Pending p, int trackIdx, boolean hasMute, boolean muteVal,
-                                    boolean hasSolo, boolean soloVal, boolean hasArmed, boolean armedVal) {
+                                    boolean hasSolo, boolean soloVal, boolean hasArmed, boolean armedVal,
+                                    boolean hasVolume, double volumeVal) {
         try {
             Track t = (Track) trackBank.getItemAt(trackIdx);
             boolean muteNow = t.mute().get();
             boolean soloNow = t.solo().get();
             boolean armedNow = t.arm().get();
+            boolean volumeNow = hasVolume && Math.abs(t.volume().value().get() - volumeVal) <= 0.002;
             boolean verified = (!hasMute || muteNow == muteVal)
                     && (!hasSolo || soloNow == soloVal)
-                    && (!hasArmed || armedNow == armedVal);
+                    && (!hasArmed || armedNow == armedVal)
+                    && (!hasVolume || volumeNow);
             p.complete("{\"ok\":true"
                     + ",\"trackIndex\":" + trackIdx
                     + ",\"trackName\":" + Json.quote(safeTrackName(t))
                     + ",\"requested\":{\"mute\":" + (hasMute ? String.valueOf(muteVal) : "null")
                     + ",\"solo\":" + (hasSolo ? String.valueOf(soloVal) : "null")
-                    + ",\"armed\":" + (hasArmed ? String.valueOf(armedVal) : "null") + "}"
+                    + ",\"armed\":" + (hasArmed ? String.valueOf(armedVal) : "null")
+                    + ",\"volume\":" + (hasVolume ? fmt(volumeVal) : "null") + "}"
                     + ",\"track\":" + trackStateJson(trackIdx)
                     + ",\"verified\":" + verified
                     + ",\"warnings\":" + (verified ? "[]" : "[\"track_state_not_settled\"]")
@@ -1375,8 +1524,14 @@ public final class DrumsMCPExtension extends ControllerExtension {
         final boolean soloVal = bool(req, "solo", false);
         final boolean hasArmed = has(req, "armed") || has(req, "arm");
         final boolean armedVal = has(req, "armed") ? bool(req, "armed", false) : bool(req, "arm", false);
-        if (!hasMute && !hasSolo && !hasArmed) {
-            respond(ex, 400, err("bad_request", "provide at least one of mute, solo, or armed"));
+        final boolean hasVolume = has(req, "volume");
+        final double volumeVal = hasVolume ? dbl(req, "volume", Double.NaN) : 0.0;
+        if (hasVolume && (!Double.isFinite(volumeVal) || volumeVal < 0.0 || volumeVal > 1.0)) {
+            respond(ex, 400, err("bad_request", "volume must be a normalized number 0..1"));
+            return;
+        }
+        if (!hasMute && !hasSolo && !hasArmed && !hasVolume) {
+            respond(ex, 400, err("bad_request", "provide at least one of mute, solo, armed, or volume"));
             return;
         }
         Resp r = callOnBitwig(p -> {
@@ -1398,18 +1553,123 @@ public final class DrumsMCPExtension extends ControllerExtension {
                 if (hasMute) target.mute().set(muteVal);
                 if (hasSolo) target.solo().set(soloVal);
                 if (hasArmed) target.arm().set(armedVal);
+                if (hasVolume) target.volume().value().setImmediately(volumeVal);
                 long deadline = System.currentTimeMillis() + 1500L;
                 poll(p, deadline,
                         () -> (!hasMute || target.mute().get() == muteVal)
                                 && (!hasSolo || target.solo().get() == soloVal)
-                                && (!hasArmed || target.arm().get() == armedVal),
+                                && (!hasArmed || target.arm().get() == armedVal)
+                                && (!hasVolume || Math.abs(target.volume().value().get() - volumeVal) <= 0.002),
                         40L,
-                        () -> completeTrackState(p, trackIdx, hasMute, muteVal, hasSolo, soloVal, hasArmed, armedVal),
-                        () -> completeTrackState(p, trackIdx, hasMute, muteVal, hasSolo, soloVal, hasArmed, armedVal));
+                        () -> completeTrackState(p, trackIdx, hasMute, muteVal, hasSolo, soloVal, hasArmed, armedVal, hasVolume, volumeVal),
+                        () -> completeTrackState(p, trackIdx, hasMute, muteVal, hasSolo, soloVal, hasArmed, armedVal, hasVolume, volumeVal));
             } catch (Throwable t) {
                 p.fail(t);
             }
         }, 10000L);
+        respond(ex, r.status, r.body);
+    }
+
+    // ------------------------------------------------------------------
+    // POST /v1/track/device  (insert any native device / preset file into a track's device chain)
+    // ------------------------------------------------------------------
+
+    private void handleTrackDevice(HttpExchange ex) throws Exception {
+        if (!requireMethod(ex, "POST")) return;
+        Map<String, Object> req = Params.requestMap(ex);
+        final String deviceUuidVal = str(req, "deviceUuid", "").trim();
+        final String filePathVal = str(req, "filePath", "").trim();
+        if (deviceUuidVal.isEmpty() && filePathVal.isEmpty()) {
+            respond(ex, 400, err("bad_request", "deviceUuid or filePath is required"));
+            return;
+        }
+        if (!deviceUuidVal.isEmpty() && !filePathVal.isEmpty()) {
+            respond(ex, 400, err("bad_request", "pass either deviceUuid or filePath, not both"));
+            return;
+        }
+        final String position = str(req, "position", "end").trim().toLowerCase();
+        if (!position.equals("start") && !position.equals("end")) {
+            respond(ex, 400, err("bad_request", "position must be start or end"));
+            return;
+        }
+        final UUID deviceUuid;
+        if (!deviceUuidVal.isEmpty()) {
+            try {
+                deviceUuid = UUID.fromString(deviceUuidVal);
+            } catch (IllegalArgumentException e) {
+                respond(ex, 400, err("bad_request", "deviceUuid is not a valid UUID: " + deviceUuidVal));
+                return;
+            }
+        } else {
+            deviceUuid = null;
+        }
+        Resp r = callOnBitwig(p -> {
+            try {
+                final int trackIdx = resolveTrackIndex(req);
+                if (trackIdx < 0) {
+                    p.complete(404, err("track_not_found", "trackName or trackIndex not found"));
+                    return;
+                }
+                Track target = (Track) trackBank.getItemAt(trackIdx);
+                final String trackName = safeTrackName(target);
+                if (has(req, "expectedName")) {
+                    String expected = str(req, "expectedName", "");
+                    if (!expected.equals(trackName)) {
+                        p.complete(409, err("precondition_failed", "expectedName '" + expected + "' does not match track name '" + trackName + "'"));
+                        return;
+                    }
+                }
+                final int before = readTrackDevices(trackIdx).size();
+                final InsertionPoint ip = position.equals("start")
+                        ? target.startOfDeviceChainInsertionPoint()
+                        : target.endOfDeviceChainInsertionPoint();
+                if (ip == null) {
+                    p.complete(409, err("precondition_failed", "track has no device-chain insertion point"));
+                    return;
+                }
+                if (deviceUuid != null) {
+                    ip.insertBitwigDevice(deviceUuid);
+                } else {
+                    ip.insertFile(filePathVal);
+                }
+                later(p, 480L, () -> {
+                    try {
+                        List<DeviceInfo> infos = readTrackDevices(trackIdx);
+                        boolean verified = infos.size() > before;
+                        StringBuilder sb = new StringBuilder();
+                        sb.append("{\"ok\":true");
+                        sb.append(",\"trackIndex\":").append(trackIdx);
+                        sb.append(",\"trackName\":").append(Json.quote(trackName));
+                        sb.append(",\"position\":").append(Json.quote(position));
+                        sb.append(",\"inserted\":").append(deviceUuid != null
+                                ? Json.quote(deviceUuid.toString()) : Json.quote(filePathVal));
+                        sb.append(",\"devicesBefore\":").append(before);
+                        sb.append(",\"devicesAfter\":").append(infos.size());
+                        sb.append(",\"verified\":").append(verified);
+                        sb.append(",\"warnings\":[");
+                        if (!verified) sb.append(Json.quote("device insert not reflected in device readback"));
+                        sb.append("],\"devices\":[");
+                        for (int i = 0; i < infos.size(); i++) {
+                            DeviceInfo d = infos.get(i);
+                            if (i > 0) sb.append(',');
+                            sb.append("{\"index\":").append(d.index);
+                            sb.append(",\"name\":").append(Json.quote(d.name));
+                            sb.append(",\"type\":").append(Json.quote(d.type));
+                            sb.append(",\"category\":").append(Json.quote(d.category));
+                            sb.append(",\"enabled\":").append(d.enabled);
+                            sb.append(",\"hasDrumPads\":").append(d.hasDrumPads);
+                            sb.append('}');
+                        }
+                        sb.append("]}");
+                        p.complete(sb.toString());
+                    } catch (Throwable t) {
+                        p.fail(t);
+                    }
+                });
+            } catch (Throwable t) {
+                p.fail(t);
+            }
+        }, 20000L);
         respond(ex, r.status, r.body);
     }
 
@@ -4361,6 +4621,15 @@ public final class DrumsMCPExtension extends ControllerExtension {
         final boolean isArrangerRecord = act.equals("arrangerrecord") || act.equals("setarrangerrecord");
         final boolean isReturnToArrangement = act.equals("returntoarrangement");
         final boolean isLaunchClip = act.equals("launchclip");
+        final boolean isSetLoop = act.equals("setloop");
+        final boolean hasLoopStart = has(req, "startBeats") || has(req, "loopStart");
+        final boolean hasLoopLength = has(req, "lengthBeats") || has(req, "loopLength");
+        final double loopStartBeats = has(req, "startBeats")
+                ? dbl(req, "startBeats", Double.NaN)
+                : dbl(req, "loopStart", Double.NaN);
+        final double loopLengthBeats = has(req, "lengthBeats")
+                ? dbl(req, "lengthBeats", Double.NaN)
+                : dbl(req, "loopLength", Double.NaN);
 
         if (act.equals("settempo") && (tempoBpm < 20.0 || tempoBpm > 999.0)) {
             respond(ex, 400, err("bad_request", "tempo must be between 20 and 999"));
@@ -4377,6 +4646,20 @@ public final class DrumsMCPExtension extends ControllerExtension {
         if (isLaunchClip && slotParam < 0) {
             respond(ex, 400, err("bad_request", "slot >= 0 is required for launchClip"));
             return;
+        }
+        if (isSetLoop) {
+            if (!hasEnabled && !hasLoopStart && !hasLoopLength) {
+                respond(ex, 400, err("bad_request", "enabled, startBeats and/or lengthBeats is required for setLoop"));
+                return;
+            }
+            if (hasLoopStart && (!Double.isFinite(loopStartBeats) || loopStartBeats < 0.0)) {
+                respond(ex, 400, err("bad_request", "startBeats must be a finite number >= 0"));
+                return;
+            }
+            if (hasLoopLength && (!Double.isFinite(loopLengthBeats) || loopLengthBeats <= 0.0)) {
+                respond(ex, 400, err("bad_request", "lengthBeats must be a finite number > 0"));
+                return;
+            }
         }
         Resp r = callOnBitwig(p -> {
             try {
@@ -4422,9 +4705,16 @@ public final class DrumsMCPExtension extends ControllerExtension {
                         }
                     }
                     case "launchclip" -> launchSlot.launch();
+                    case "setloop" -> {
+                        if (hasLoopStart) transport.arrangerLoopStart().set(loopStartBeats);
+                        if (hasLoopLength) transport.arrangerLoopDuration().set(loopLengthBeats);
+                        if (hasEnabled) transport.isArrangerLoopEnabled().set(enabled);
+                    }
+                    case "toggleloop" -> transport.isArrangerLoopEnabled()
+                            .set(!transport.isArrangerLoopEnabled().get());
                     default -> {
                         p.complete(400, err("unsupported_action",
-                                "action must be play|continue|stop|togglePlay|undo|redo|setTempo|setPosition|arrangerRecord|returnToArrangement|launchClip"));
+                                "action must be play|continue|stop|togglePlay|undo|redo|setTempo|setPosition|arrangerRecord|returnToArrangement|launchClip|setLoop|toggleLoop"));
                         return;
                     }
                 }
@@ -4454,6 +4744,13 @@ public final class DrumsMCPExtension extends ControllerExtension {
                         if (isArrangerRecord) {
                             sb.append(",\"requestedArrangerRecord\":").append(enabled);
                         }
+                        if (isSetLoop) {
+                            sb.append(",\"requestedLoop\":{\"enabled\":")
+                                    .append(hasEnabled ? String.valueOf(enabled) : "null")
+                                    .append(",\"startBeats\":").append(hasLoopStart ? fmt(loopStartBeats) : "null")
+                                    .append(",\"lengthBeats\":").append(hasLoopLength ? fmt(loopLengthBeats) : "null")
+                                    .append('}');
+                        }
                         sb.append(",\"transport\":").append(transportStateJson());
                         sb.append('}');
                         p.complete(sb.toString());
@@ -4469,8 +4766,311 @@ public final class DrumsMCPExtension extends ControllerExtension {
     }
 
     // ------------------------------------------------------------------
+    // Experimental 5.2 reflection: Poly Grid / Module Grid inspection
+    // ------------------------------------------------------------------
+
+    private void refreshGridGuards() {
+        try {
+            String name = application.projectName().get();
+            boolean modified = project.isModified().get();
+            boolean projectChanged = name != null && !name.equals(gridGuardProject);
+            if (projectChanged || !modified) {
+                gridMutatedKeys.clear();
+                gridQuarantineKeys.clear();
+                gridGuardProject = name;
+            }
+        } catch (Throwable ignored) {
+            // best effort
+        }
+    }
+
+    private void onGridDocument(Pending p, long timeoutMs, String key, boolean mutating,
+                                java.util.function.Supplier<AudioEventReflection.Result> work) {
+        CompletableFuture<AudioEventReflection.Result> done = new CompletableFuture<>();
+        try {
+            HostGate.inspect(host);
+            AudioEventReflection.runOnDocumentThread(() -> {
+                AudioEventReflection.Result res;
+                try {
+                    res = work.get();
+                } catch (Throwable t) {
+                    if (mutating) gridQuarantineKeys.add(key);
+                    res = new AudioEventReflection.Result(500,
+                            err("internal_error", t.getClass().getSimpleName() + ": " + t.getMessage()));
+                    done.complete(res);
+                    return;
+                }
+                if (mutating) {
+                    if (res == null || res.status >= 500) {
+                        gridQuarantineKeys.add(key);
+                    } else if (res.status >= 200 && res.status < 300 && res.body != null
+                            && !res.body.contains("\"ok\":false")
+                            && !res.body.contains("\"connected\":false")) {
+                        gridMutatedKeys.add(key);
+                    } else if (res.status >= 400 && res.status != 404 && res.status != 409) {
+                        gridQuarantineKeys.add(key);
+                    }
+                }
+                done.complete(res);
+            });
+        } catch (Throwable t) {
+            if (mutating) gridQuarantineKeys.add(key);
+            p.complete(500, err("internal_error", t.getClass().getSimpleName() + ": " + t.getMessage()));
+            return;
+        }
+        long deadline = System.currentTimeMillis() + timeoutMs;
+        poll(p, deadline, done::isDone, 25L,
+                () -> {
+                    AudioEventReflection.Result res = done.get();
+                    p.complete(res.status, res.body);
+                },
+                () -> {
+                    if (mutating) gridQuarantineKeys.add(key);
+                    p.complete(504, err("timeout", "timed out waiting for document thread"));
+                });
+    }
+
+    private void handlePadGrid(HttpExchange ex) throws Exception {
+        Map<String, Object> req = Params.requestMap(ex);
+        final String method = ex.getRequestMethod();
+        if (!"GET".equalsIgnoreCase(method) && !"POST".equalsIgnoreCase(method)) {
+            respond(ex, 405, err("method_not_allowed", "method " + method + " not allowed"));
+            return;
+        }
+        if (!ModuleGridReflection.isAvailable(host.getClass().getClassLoader())) {
+            respond(ex, 501, err("reflection_unavailable",
+                    "module-grid reflection is not mapped for the active host version/profile"));
+            return;
+        }
+        final int padKey = integer(req, "padKey", -1);
+        if (padKey < 0 || padKey >= CLIP_GRID_HEIGHT) {
+            respond(ex, 400, err("bad_request", "padKey must be 0.." + (CLIP_GRID_HEIGHT - 1)));
+            return;
+        }
+        final int deviceIndex = integer(req, "deviceIndex", 0);
+        final String moduleFilter = str(req, "module", "").trim();
+        final String action = "GET".equalsIgnoreCase(method) ? "inspect" : str(req, "action", "inspect").trim();
+        final int x = integer(req, "x", 0);
+        final int y = integer(req, "y", 0);
+        final int fromIndex = integer(req, "fromIndex", -1);
+        final int toIndex = integer(req, "toIndex", -1);
+        final String fromPort = str(req, "fromPort", "").trim();
+        final String toPort = str(req, "toPort", "").trim();
+        final int moduleIndex = integer(req, "moduleIndex", -1);
+        final String param = str(req, "param", "").trim();
+        final String setterHint = str(req, "setter", "").trim();
+        final boolean normalized = bool(req, "normalized", false);
+        final Integer voicesArg = req.containsKey("voices") ? Integer.valueOf(integer(req, "voices", 1)) : null;
+        final Boolean trueMonoArg = req.containsKey("trueMono") ? Boolean.valueOf(bool(req, "trueMono", false)) : null;
+        final Object value = req.get("value");
+        Resp r = callOnBitwig(p -> {
+            int trackIdx = resolveTrackIndex(req);
+            if (trackIdx < 0) {
+                p.complete(404, err("track_not_found", "trackName or trackIndex not found"));
+                return;
+            }
+            withDrumDevice(trackIdx, p, () -> {
+                try {
+                    DeviceBank db = padKey < kitPadDeviceBanks.length ? kitPadDeviceBanks[padKey] : null;
+                    if (db == null) {
+                        p.complete(404, err("pad_not_supported", "pad " + padKey + " has no device bank"));
+                        return;
+                    }
+                    Device dev = (Device) db.getItemAt(deviceIndex);
+                    if (dev == null || !dev.exists().get()) {
+                        p.complete(404, err("device_not_found", "no device at pad " + padKey + " index " + deviceIndex));
+                        return;
+                    }
+                    Object target = AudioEventReflection.trackTarget(dev);
+                    if (target == null) {
+                        p.complete(500, err("reflection_unavailable", "could not unwrap device target"));
+                        return;
+                    }
+                    refreshGridGuards();
+                    final String guardKey = trackIdx + ":" + padKey + ":" + deviceIndex;
+                    final boolean isWriteAction = "add_module".equals(action) || "move_module".equals(action)
+                            || "connect".equals(action)
+                            || "disconnect".equals(action) || "set_param".equals(action)
+                            || "set_curve".equals(action) || "set_setting".equals(action);
+                    final boolean isReadAction = "inspect".equals(action) || "probe_parent".equals(action);
+                    if (gridQuarantineKeys.contains(guardKey)) {
+                        p.complete(409, err("grid_quarantined",
+                                "a previous grid mutation on this pad failed or timed out; reload the project without saving (or restore backup) before further grid operations"));
+                        return;
+                    }
+                    if (isReadAction && gridMutatedKeys.contains(guardKey)) {
+                        p.complete(409, err("grid_dirty",
+                                "grid has unsaved in-session mutations; save the project (or reload it) before inspecting. Inspecting a dirty grid can corrupt Bitwig's save serialization"));
+                        return;
+                    }
+                    if ("inspect".equals(action)) {
+                        onDocument(p, 12000L, () -> ModuleGridReflection.inspect(target, moduleFilter));
+                    } else if ("probe_parent".equals(action)) {
+                        onDocument(p, 12000L, () -> ModuleGridReflection.probeParents(target));
+                    } else if ("adopt_module".equals(action)) {
+                        p.complete(410, err("deprecated_action",
+                                "adopt_module is deprecated and unsafe; modules must be added with the loader+place path (add_module)"));
+                        return;
+                    } else if ("add_module".equals(action)) {
+                        String modulePath = str(req, "path", "").trim();
+                        if (modulePath.isEmpty()) {
+                            String moduleName = str(req, "moduleName", "").trim();
+                            if (moduleName.isEmpty()) {
+                                p.complete(400, err("bad_request", "path or moduleName is required"));
+                                return;
+                            }
+                            if (!moduleName.endsWith(".bwmodule")) moduleName = moduleName + ".bwmodule";
+                            modulePath = "/opt/bitwig-studio/Library/modules/" + moduleName;
+                        }
+                        final java.io.File moduleFile = new java.io.File(modulePath);
+                        if (!moduleFile.isFile() || !modulePath.endsWith(".bwmodule")) {
+                            p.complete(400, err("bad_request", "module file not found or not a .bwmodule: " + modulePath));
+                            return;
+                        }
+                        final String finalPath = moduleFile.getAbsolutePath();
+                        final java.util.concurrent.CompletableFuture<Object> done = new java.util.concurrent.CompletableFuture<>();
+                        try {
+                            AudioEventReflection.runOnDocumentThread(
+                                    () -> ModuleGridReflection.startAddModule(target, finalPath, x, y, done));
+                        } catch (Throwable t) {
+                            gridQuarantineKeys.add(guardKey);
+                            p.complete(500, err("internal_error", t.getClass().getSimpleName() + ": " + t.getMessage()));
+                            return;
+                        }
+                        long deadline = System.currentTimeMillis() + 8000L;
+                        poll(p, deadline, done::isDone, 50L,
+                                () -> {
+                                    try {
+                                        Object res = done.get();
+                                        gridMutatedKeys.add(guardKey);
+                                        p.complete(200, "{\"ok\":true,\"added\":true,\"detail\":" + Json.quote(String.valueOf(res)) + "}");
+                                    } catch (Throwable t) {
+                                        gridQuarantineKeys.add(guardKey);
+                                        Throwable c = t.getCause() == null ? t : t.getCause();
+                                        p.complete(500, err("add_failed", c.getClass().getSimpleName() + ": " + c.getMessage()));
+                                    }
+                                },
+                                () -> {
+                                    gridQuarantineKeys.add(guardKey);
+                                    p.complete(504, err("timeout", "timed out adding module; grid quarantined until reload"));
+                                });
+                    } else if ("connect".equals(action)) {
+                        if (fromIndex < 0 || toIndex < 0 || fromPort.isEmpty() || toPort.isEmpty()) {
+                            p.complete(400, err("bad_request", "fromIndex, fromPort, toIndex, toPort are required"));
+                            return;
+                        }
+                        final boolean replace = bool(req, "replace", false);
+                        onGridDocument(p, 12000L, guardKey, true,
+                                () -> ModuleGridReflection.connect(target, fromIndex, fromPort, toIndex, toPort, replace));
+                    } else if ("disconnect".equals(action)) {
+                        if (moduleIndex < 0 || toPort.isEmpty()) {
+                            p.complete(400, err("bad_request", "moduleIndex and toPort are required"));
+                            return;
+                        }
+                        onGridDocument(p, 12000L, guardKey, true,
+                                () -> ModuleGridReflection.disconnect(target, moduleIndex, toPort));
+                    } else if ("move_module".equals(action)) {
+                        if (moduleIndex < 0) {
+                            p.complete(400, err("bad_request", "moduleIndex is required"));
+                            return;
+                        }
+                        onGridDocument(p, 12000L, guardKey, true,
+                                () -> ModuleGridReflection.moveModule(target, moduleIndex, x, y));
+                    } else if ("set_param".equals(action)) {
+                        if (moduleIndex < 0 || param.isEmpty()) {
+                            p.complete(400, err("bad_request", "moduleIndex and param are required"));
+                            return;
+                        }
+                        if (value == null) {
+                            p.complete(400, err("bad_request", "value is required"));
+                            return;
+                        }
+                        onGridDocument(p, 12000L, guardKey, true,
+                                () -> ModuleGridReflection.setParam(target, moduleIndex, param, value, setterHint, normalized));
+                    } else if ("set_setting".equals(action)) {
+                        if (voicesArg == null && trueMonoArg == null) {
+                            p.complete(400, err("bad_request", "voices and/or trueMono required"));
+                            return;
+                        }
+                        onGridDocument(p, 12000L, guardKey, true,
+                                () -> ModuleGridReflection.setDeviceSetting(target, voicesArg, trueMonoArg));
+                    } else if ("set_curve".equals(action)) {
+                        Object pts = req.get("points");
+                        if (moduleIndex < 0 || !(pts instanceof List<?>)) {
+                            p.complete(400, err("bad_request", "moduleIndex and points array are required"));
+                            return;
+                        }
+                        final List<?> ptsList = (List<?>) pts;
+                        if (ptsList.isEmpty() || ptsList.size() > 256) {
+                            p.complete(400, err("bad_request", "points must contain 1..256 entries"));
+                            return;
+                        }
+                        for (Object o : ptsList) {
+                            if (!(o instanceof Map<?, ?> m)) {
+                                p.complete(400, err("bad_request", "each point must be an object {x,y[,curve]}"));
+                                return;
+                            }
+                            Object px = m.get("x");
+                            Object py = m.get("y");
+                            if (!(px instanceof Number nx) || !(py instanceof Number ny)
+                                    || Double.isNaN(nx.doubleValue()) || Double.isNaN(ny.doubleValue())
+                                    || Double.isInfinite(nx.doubleValue()) || Double.isInfinite(ny.doubleValue())
+                                    || nx.doubleValue() < 0.0 || nx.doubleValue() > 1.0
+                                    || ny.doubleValue() < 0.0 || ny.doubleValue() > 1.0) {
+                                p.complete(400, err("bad_request", "point x/y must be finite numbers in 0..1"));
+                                return;
+                            }
+                        }
+                        final String curveParam = param.isEmpty() ? "CURVE" : param;
+                        onGridDocument(p, 12000L, guardKey, true,
+                                () -> ModuleGridReflection.setCurve(target, moduleIndex, curveParam, ptsList));
+                    } else {
+                        p.complete(400, err("bad_request", "unknown action: " + action));
+                    }
+                } catch (Throwable t) {
+                    p.fail(t);
+                }
+            });
+        }, 25000L);
+        respond(ex, r.status, r.body);
+    }
+
+    // ------------------------------------------------------------------
     // Spike: SHA-gated 5.2 reflection access for audio events
     // ------------------------------------------------------------------
+
+    /**
+     * Runs a reflection operation on Bitwig's document thread and completes the
+     * pending response when the future settles (bounded wait).
+     */
+    private void onDocument(Pending p, long timeoutMs, Supplier<AudioEventReflection.Result> work) {
+        CompletableFuture<AudioEventReflection.Result> done = new CompletableFuture<>();
+        try {
+            // Keep the active profile in sync with the running host before the
+            // dispatcher is initialized on the document thread.
+            HostGate.inspect(host);
+            AudioEventReflection.runOnDocumentThread(() -> {
+                try {
+                    done.complete(work.get());
+                } catch (Throwable t) {
+                    done.complete(new AudioEventReflection.Result(500,
+                            err("internal_error", t.getClass().getSimpleName() + ": " + t.getMessage())));
+                }
+            });
+        } catch (Throwable t) {
+            p.complete(500, err("internal_error", t.getClass().getSimpleName() + ": " + t.getMessage()));
+            return;
+        }
+        long deadline = System.currentTimeMillis() + timeoutMs;
+        poll(p, deadline,
+                done::isDone,
+                25L,
+                () -> {
+                    AudioEventReflection.Result res = done.get();
+                    p.complete(res.status, res.body);
+                },
+                () -> p.complete(504, err("timeout", "timed out waiting for document thread")));
+    }
 
     private AudioEventReflection.Target resolveAudioTarget(Map<String, Object> req, Pending p) {
         int clipIndex = integer(req, "clipIndex", -1);
@@ -4538,29 +5138,8 @@ public final class DrumsMCPExtension extends ControllerExtension {
             try {
                 AudioEventReflection.Target target = resolveAudioTarget(req, p);
                 if (target == null) return;
-                CompletableFuture<AudioEventReflection.Result> done = new CompletableFuture<>();
-                try {
-                    AudioEventReflection.runOnDocumentThread(() -> {
-                        try {
-                            done.complete(AudioEventReflection.executeTempo(host, target, apply, tempo, keepEnd, req));
-                        } catch (Throwable t) {
-                            done.complete(new AudioEventReflection.Result(500,
-                                    err("internal_error", t.getClass().getSimpleName() + ": " + t.getMessage())));
-                        }
-                    });
-                } catch (Throwable t) {
-                    p.complete(500, err("internal_error", t.getClass().getSimpleName() + ": " + t.getMessage()));
-                    return;
-                }
-                long deadline = System.currentTimeMillis() + 5000L;
-                poll(p, deadline,
-                        () -> done.isDone(),
-                        25L,
-                        () -> {
-                            AudioEventReflection.Result res = done.get();
-                            p.complete(res.status, res.body);
-                        },
-                        () -> p.complete(504, err("timeout", "timed out waiting for document thread")));
+                onDocument(p, 5000L,
+                        () -> AudioEventReflection.executeTempo(host, target, apply, tempo, keepEnd, req));
             } catch (Throwable t) {
                 p.fail(t);
             }
@@ -4580,29 +5159,8 @@ public final class DrumsMCPExtension extends ControllerExtension {
             try {
                 AudioEventReflection.Target target = resolveAudioTarget(req, p);
                 if (target == null) return;
-                CompletableFuture<AudioEventReflection.Result> done = new CompletableFuture<>();
-                try {
-                    AudioEventReflection.runOnDocumentThread(() -> {
-                        try {
-                            done.complete(AudioEventReflection.executeEvents(host, target, apply, req));
-                        } catch (Throwable t) {
-                            done.complete(new AudioEventReflection.Result(500,
-                                    err("internal_error", t.getClass().getSimpleName() + ": " + t.getMessage())));
-                        }
-                    });
-                } catch (Throwable t) {
-                    p.complete(500, err("internal_error", t.getClass().getSimpleName() + ": " + t.getMessage()));
-                    return;
-                }
-                long deadline = System.currentTimeMillis() + 5000L;
-                poll(p, deadline,
-                        () -> done.isDone(),
-                        25L,
-                        () -> {
-                            AudioEventReflection.Result res = done.get();
-                            p.complete(res.status, res.body);
-                        },
-                        () -> p.complete(504, err("timeout", "timed out waiting for document thread")));
+                onDocument(p, 5000L,
+                        () -> AudioEventReflection.executeEvents(host, target, apply, req));
             } catch (Throwable t) {
                 p.fail(t);
             }
@@ -4623,31 +5181,230 @@ public final class DrumsMCPExtension extends ControllerExtension {
             try {
                 AudioEventReflection.Target target = resolveAudioTarget(req, p);
                 if (target == null) return;
-                CompletableFuture<AudioEventReflection.Result> done = new CompletableFuture<>();
-                try {
-                    AudioEventReflection.runOnDocumentThread(() -> {
-                        try {
-                            done.complete(isGet
-                                    ? AudioEventReflection.readContainer(host, target)
-                                    : AudioEventReflection.executeContainer(host, target, apply, req));
-                        } catch (Throwable t) {
-                            done.complete(new AudioEventReflection.Result(500,
-                                    err("internal_error", t.getClass().getSimpleName() + ": " + t.getMessage())));
-                        }
-                    });
-                } catch (Throwable t) {
-                    p.complete(500, err("internal_error", t.getClass().getSimpleName() + ": " + t.getMessage()));
+                onDocument(p, 5000L,
+                        () -> isGet
+                                ? AudioEventReflection.readContainer(host, target)
+                                : AudioEventReflection.executeContainer(host, target, apply, req));
+            } catch (Throwable t) {
+                p.fail(t);
+            }
+        }, 8000L);
+        respond(ex, r.status, r.body);
+    }
+
+    private void handleDeviceWatch(HttpExchange ex) throws Exception {
+        Map<String, Object> req = Params.requestMap(ex);
+        String action = str(req, "action", "snapshot").trim().toLowerCase();
+        String id = str(req, "id", "").trim();
+        if ("list".equals(action)) {
+            StringBuilder sb = new StringBuilder("{\"ok\":true,\"snapshots\":[");
+            boolean first = true;
+            for (Map.Entry<String, WatchSnapshot> e : watchSnapshots.entrySet()) {
+                if (!first) sb.append(',');
+                first = false;
+                WatchSnapshot w = e.getValue();
+                sb.append("{\"id\":").append(Json.quote(e.getKey()))
+                        .append(",\"trackIndex\":").append(w.trackIndex)
+                        .append(",\"deviceIndex\":").append(w.deviceIndex)
+                        .append(",\"deviceName\":").append(Json.quote(w.deviceName))
+                        .append(",\"count\":").append(w.values.size()).append('}');
+            }
+            respond(ex, 200, sb.append("]}").toString());
+            return;
+        }
+        if ("clear".equals(action)) {
+            watchSnapshots.clear();
+            respond(ex, 200, "{\"ok\":true,\"cleared\":true}");
+            return;
+        }
+        if (!"snapshot".equals(action) && !"diff".equals(action)) {
+            respond(ex, 400, err("bad_request", "action must be snapshot, diff, list, or clear"));
+            return;
+        }
+        final WatchSnapshot stored = id.isEmpty() ? null : watchSnapshots.get(id);
+        if ("diff".equals(action) && stored == null) {
+            respond(ex, 404, err("snapshot_not_found", "no snapshot with id '" + id + "'"));
+            return;
+        }
+        final String pathsRaw = str(req, "paths", "");
+        final List<String> paths = new ArrayList<>();
+        if (stored != null) {
+            paths.addAll(stored.paths);
+        } else if (pathsRaw == null || pathsRaw.isEmpty()) {
+            paths.add("Kgg");
+        } else {
+            for (String p : pathsRaw.split(",", -1)) paths.add(p.trim());
+        }
+        Resp r = callOnBitwig(p -> {
+            try {
+                int trackIdx;
+                int deviceIndex;
+                String deviceName;
+                if (stored != null) {
+                    trackIdx = stored.trackIndex;
+                    deviceIndex = stored.deviceIndex;
+                    deviceName = stored.deviceName;
+                } else {
+                    ResolvedTrack rt = resolveTrackOrSelected(req);
+                    if (rt.index < 0) {
+                        p.complete(rt.status, err(rt.errorCode, rt.errorMessage));
+                        return;
+                    }
+                    trackIdx = rt.index;
+                    deviceName = str(req, "deviceName", "").trim();
+                    deviceIndex = integer(req, "deviceIndex", 0);
+                }
+                boolean hasIndex = deviceIndex >= 0 && (deviceName == null || deviceName.isEmpty() || stored != null);
+                ResolvedDevice rd = resolveDeviceInTrack(trackIdx, hasIndex, deviceIndex, deviceName);
+                if (rd.status >= 400) {
+                    p.complete(rd.status, err(rd.errorCode, rd.errorMessage));
                     return;
                 }
-                long deadline = System.currentTimeMillis() + 5000L;
-                poll(p, deadline,
-                        () -> done.isDone(),
-                        25L,
-                        () -> {
-                            AudioEventReflection.Result res = done.get();
-                            p.complete(res.status, res.body);
-                        },
-                        () -> p.complete(504, err("timeout", "timed out waiting for document thread")));
+                final int snapTrack = trackIdx;
+                final int snapDevice = rd.index;
+                final String snapName = safeDevName(rd.device);
+                Object target = AudioEventReflection.trackTarget(rd.device);
+                if (target == null) {
+                    p.complete(500, err("reflection_unavailable", "could not unwrap device target"));
+                    return;
+                }
+                if ("snapshot".equals(action)) {
+                    onDocument(p, 12000L, () -> {
+                        Map<String, String> values = DeviceWatchReflection.capture(target, paths);
+                        String sid = UUID.randomUUID().toString();
+                        watchSnapshots.put(sid, new WatchSnapshot(snapTrack, snapDevice, snapName, paths, values));
+                        StringBuilder sb = new StringBuilder("{\"ok\":true,\"id\":").append(Json.quote(sid))
+                                .append(",\"trackIndex\":").append(snapTrack)
+                                .append(",\"deviceIndex\":").append(snapDevice)
+                                .append(",\"deviceName\":").append(Json.quote(snapName))
+                                .append(",\"count\":").append(values.size())
+                                .append(",\"values\":{");
+                        boolean first = true;
+                        for (Map.Entry<String, String> e : values.entrySet()) {
+                            if (!first) sb.append(',');
+                            first = false;
+                            sb.append(Json.quote(e.getKey())).append(':').append(Json.quote(e.getValue()));
+                        }
+                        sb.append("}}");
+                        return new AudioEventReflection.Result(200, sb.toString());
+                    });
+                } else {
+                    onDocument(p, 12000L, () -> {
+                        Map<String, String> now = DeviceWatchReflection.capture(target, paths);
+                        return new AudioEventReflection.Result(200,
+                                DeviceWatchReflection.diffJson(stored.values, now));
+                    });
+                }
+            } catch (Throwable t) {
+                p.fail(t);
+            }
+        }, 30000L);
+        respond(ex, r.status, r.body);
+    }
+
+    private void handleDeviceProbe(HttpExchange ex) throws Exception {
+        Map<String, Object> req = Params.requestMap(ex);
+        final String path = str(req, "path", "").trim();
+        Resp r = callOnBitwig(p -> {
+            try {
+                ResolvedTrack rt = resolveTrackOrSelected(req);
+                if (rt.index < 0) {
+                    p.complete(rt.status, err(rt.errorCode, rt.errorMessage));
+                    return;
+                }
+                String deviceName = str(req, "deviceName", "").trim();
+                boolean hasIndex = has(req, "deviceIndex") || deviceName.isEmpty();
+                int deviceIndex = integer(req, "deviceIndex", 0);
+                ResolvedDevice rd = resolveDeviceInTrack(rt.index, hasIndex, deviceIndex, deviceName);
+                if (rd.status >= 400) {
+                    p.complete(rd.status, err(rd.errorCode, rd.errorMessage));
+                    return;
+                }
+                Object target = AudioEventReflection.trackTarget(rd.device);
+                if (target == null) {
+                    p.complete(500, err("reflection_unavailable", "could not unwrap device target"));
+                    return;
+                }
+                onDocument(p, 12000L, () -> DeviceProbeReflection.probe(target, path));
+            } catch (Throwable t) {
+                p.fail(t);
+            }
+        }, 8000L);
+        respond(ex, r.status, r.body);
+    }
+
+    private Object resolveReflectionDeviceTarget(Map<String, Object> req, Pending p) {
+        ResolvedTrack rt = resolveTrackOrSelected(req);
+        if (rt.index < 0) {
+            p.complete(rt.status, err(rt.errorCode, rt.errorMessage));
+            return null;
+        }
+        String deviceName = str(req, "deviceName", "").trim();
+        boolean hasIndex = has(req, "deviceIndex") || deviceName.isEmpty();
+        int deviceIndex = integer(req, "deviceIndex", 0);
+        ResolvedDevice rd = resolveDeviceInTrack(rt.index, hasIndex, deviceIndex, deviceName);
+        if (rd.status >= 400) {
+            p.complete(rd.status, err(rd.errorCode, rd.errorMessage));
+            return null;
+        }
+        Object target = AudioEventReflection.trackTarget(rd.device);
+        if (target == null) {
+            p.complete(500, err("reflection_unavailable", "could not unwrap device target"));
+            return null;
+        }
+        return target;
+    }
+
+    private void handleDeviceVoicing(HttpExchange ex) throws Exception {
+        if (!requireMethod(ex, "GET", "POST")) return;
+        Map<String, Object> req = Params.requestMap(ex);
+        final boolean isGet = "GET".equalsIgnoreCase(ex.getRequestMethod());
+        final boolean apply = !isGet && bool(req, "apply", false);
+        final String label = str(req, "label", "MCP: device voicing");
+        Resp r = callOnBitwig(p -> {
+            try {
+                Object target = resolveReflectionDeviceTarget(req, p);
+                if (target == null) return;
+                if (isGet) {
+                    onDocument(p, 12000L, () -> DeviceSettingsReflection.inspectVoicing(target));
+                } else {
+                    onDocument(p, 12000L,
+                            () -> DeviceSettingsReflection.executeVoicing(target, req, apply, label));
+                }
+            } catch (Throwable t) {
+                p.fail(t);
+            }
+        }, 8000L);
+        respond(ex, r.status, r.body);
+    }
+
+    private void handleDeviceModulation(HttpExchange ex) throws Exception {
+        if (!requireMethod(ex, "GET", "POST")) return;
+        Map<String, Object> req = Params.requestMap(ex);
+        final boolean isGet = "GET".equalsIgnoreCase(ex.getRequestMethod());
+        final boolean assign = !isGet && (has(req, "sourceIndex") || has(req, "sourceShort"));
+        final boolean apply = assign && bool(req, "apply", false);
+        final int sourceIndex = integer(req, "sourceIndex", -1);
+        final String sourceShort = str(req, "sourceShort", "").trim();
+        final String parameterKey = str(req, "parameterKey", "").trim();
+        final int parameterIndex = integer(req, "parameterIndex", -1);
+        final double amount = dbl(req, "amount", 0.0);
+        final String transfer = str(req, "transfer", "").trim();
+        final String label = str(req, "label", "MCP: route modulation");
+        final String paramFilter = str(req, "paramFilter", "").trim();
+        final boolean includeParameters = bool(req, "includeParameters", true);
+        Resp r = callOnBitwig(p -> {
+            try {
+                Object target = resolveReflectionDeviceTarget(req, p);
+                if (target == null) return;
+                if (assign) {
+                    onDocument(p, 12000L, () -> DeviceSettingsReflection.assignModulation(
+                            target, sourceIndex, sourceShort, parameterKey, parameterIndex,
+                            amount, apply, transfer, label));
+                } else {
+                    onDocument(p, 12000L, () -> DeviceSettingsReflection.inspectModulation(
+                            target, paramFilter, includeParameters));
+                }
             } catch (Throwable t) {
                 p.fail(t);
             }
@@ -4684,29 +5441,8 @@ public final class DrumsMCPExtension extends ControllerExtension {
                                 AudioEventReflection.trackTarget(track)));
                     }
                 }
-                CompletableFuture<AudioEventReflection.Result> done = new CompletableFuture<>();
-                try {
-                    AudioEventReflection.runOnDocumentThread(() -> {
-                        try {
-                            done.complete(AudioEventReflection.listArrangerClips(host, tracks, includeEvents));
-                        } catch (Throwable t) {
-                            done.complete(new AudioEventReflection.Result(500,
-                                    err("internal_error", t.getClass().getSimpleName() + ": " + t.getMessage())));
-                        }
-                    });
-                } catch (Throwable t) {
-                    p.complete(500, err("internal_error", t.getClass().getSimpleName() + ": " + t.getMessage()));
-                    return;
-                }
-                long deadline = System.currentTimeMillis() + 5000L;
-                poll(p, deadline,
-                        () -> done.isDone(),
-                        25L,
-                        () -> {
-                            AudioEventReflection.Result res = done.get();
-                            p.complete(res.status, res.body);
-                        },
-                        () -> p.complete(504, err("timeout", "timed out waiting for document thread")));
+                onDocument(p, 5000L,
+                        () -> AudioEventReflection.listArrangerClips(host, tracks, includeEvents));
             } catch (Throwable t) {
                 p.fail(t);
             }
@@ -4754,30 +5490,9 @@ public final class DrumsMCPExtension extends ControllerExtension {
                 String trackName = targetTrack.name().get();
                 AudioEventReflection.Target target = new AudioEventReflection.Target(
                         slot, arrangerClip, false, null, -1);
-                CompletableFuture<AudioEventReflection.Result> done = new CompletableFuture<>();
-                try {
-                    AudioEventReflection.runOnDocumentThread(() -> {
-                        try {
-                            done.complete(AudioEventReflection.executeOfflinePrint(
-                                    host, target, trackTarget, trackIdx, trackName, apply, req));
-                        } catch (Throwable t) {
-                            done.complete(new AudioEventReflection.Result(500,
-                                    err("internal_error", t.getClass().getSimpleName() + ": " + t.getMessage())));
-                        }
-                    });
-                } catch (Throwable t) {
-                    p.complete(500, err("internal_error", t.getClass().getSimpleName() + ": " + t.getMessage()));
-                    return;
-                }
-                long deadline = System.currentTimeMillis() + 12000L;
-                poll(p, deadline,
-                        () -> done.isDone(),
-                        25L,
-                        () -> {
-                            AudioEventReflection.Result res = done.get();
-                            p.complete(res.status, res.body);
-                        },
-                        () -> p.complete(504, err("timeout", "timed out waiting for document thread")));
+                onDocument(p, 12000L,
+                        () -> AudioEventReflection.executeOfflinePrint(
+                                host, target, trackTarget, trackIdx, trackName, apply, req));
             } catch (Throwable t) {
                 p.fail(t);
             }

@@ -1,0 +1,2 @@
+/profiles/bitwig-5.2.json
+/profiles/bitwig-6.1.10.json

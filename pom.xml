@@ -13,6 +13,7 @@
   <properties>
     <maven.compiler.release>21</maven.compiler.release>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+    <bitwig.jar>/opt/bitwig-studio/bin/bitwig.jar</bitwig.jar>
   </properties>
 
   <dependencies>
@@ -22,7 +23,7 @@
       <artifactId>extension-api</artifactId>
       <version>5.2-local</version>
       <scope>system</scope>
-      <systemPath>/opt/bitwig-studio/bin/bitwig.jar</systemPath>
+      <systemPath>${bitwig.jar}</systemPath>
     </dependency>
   </dependencies>
 

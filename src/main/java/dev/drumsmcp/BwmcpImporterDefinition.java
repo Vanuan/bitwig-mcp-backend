@@ -8,9 +8,9 @@ import com.bitwig.extension.api.project.parameter.Unit;
 import com.bitwig.extension.api.project.timeline.AudioClip;
 import com.bitwig.extension.api.project.timeline.AudioClipContent;
 import com.bitwig.extension.api.project.timeline.AudioNote;
-import com.bitwig.extension.api.project.timeline.AudioNoteTimeline;
+import com.bitwig.extension.api.project.timeline.ClipContent;
+import com.bitwig.extension.api.project.timeline.EventTimeline;
 import com.bitwig.extension.api.project.timeline.InstrumentNote;
-import com.bitwig.extension.api.project.timeline.InstrumentNoteTimeline;
 import com.bitwig.extension.api.project.timeline.NoteClip;
 import com.bitwig.extension.api.project.timeline.NoteClipContent;
 import com.bitwig.extension.api.project.timeline.WarpMarker;
@@ -114,7 +114,7 @@ public final class BwmcpImporterDefinition extends FileImporterExtensionDefiniti
         track.setTitle(trackTitle);
         project.getTrackGroup().addMainTrack(track);
 
-        NoteClip clip = factory.createNoteClip();
+        NoteClip clip = createClip(factory, "createNoteClip", NoteClip.class);
         clip.setTitle(name);
         clip.setTime(0.0);
         clip.setDuration(durationBeats);
@@ -125,7 +125,7 @@ public final class BwmcpImporterDefinition extends FileImporterExtensionDefiniti
         NoteClipContent content = (NoteClipContent) clip.getContent();
         content.setTimeSignature(factory.createTimeSignature(ts[0], ts[1], 16));
 
-        InstrumentNoteTimeline timeline = (InstrumentNoteTimeline) content.getNoteTimeline();
+        EventTimeline timeline = contentTimeline(content);
         List<Object> notes = MiniJson.asList(spec.get("notes"));
         int written = 0;
         for (Object no : notes) {
@@ -177,7 +177,7 @@ public final class BwmcpImporterDefinition extends FileImporterExtensionDefiniti
         track.setTitle(trackTitle);
         project.getTrackGroup().addMainTrack(track);
 
-        AudioClip clip = factory.createAudioClip();
+        AudioClip clip = createClip(factory, "createAudioClip", AudioClip.class);
         clip.setTitle(name);
         clip.setTime(0.0);
         clip.setDuration(durationBeats);
@@ -204,7 +204,7 @@ public final class BwmcpImporterDefinition extends FileImporterExtensionDefiniti
         note.setWarpMode(WarpMode.valueOf(warpModeStr.toUpperCase()));
         note.setPreserveFormants(MiniJson.asBool(spec.get("preserveFormants"), true));
 
-        AudioNoteTimeline timeline = (AudioNoteTimeline) content.getNoteTimeline();
+        EventTimeline timeline = contentTimeline(content);
         timeline.addEvent(note);
         track.clipTimeline().addEvent(clip);
 
@@ -217,6 +217,43 @@ public final class BwmcpImporterDefinition extends FileImporterExtensionDefiniti
         }
         detail.append(" mode=").append(note.getWarpMode()).append(" preserveFormants=").append(note.getPreserveFormants());
         LAST_DETAIL = detail.toString();
+    }
+
+    /**
+     * 5.2 exposes createNoteClip()/createAudioClip(); 6.1.10 added a boolean
+     * parameter (ignored by the host factory). Resolve either signature at runtime.
+     */
+    private static <T> T createClip(Factory factory, String method, Class<T> type) {
+        try {
+            java.lang.reflect.Method m;
+            try {
+                m = Factory.class.getMethod(method);
+                return type.cast(m.invoke(factory));
+            } catch (NoSuchMethodException e) {
+                m = Factory.class.getMethod(method, boolean.class);
+                return type.cast(m.invoke(factory, false));
+            }
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("cannot call Factory." + method + ": " + e, e);
+        }
+    }
+
+    /**
+     * 5.2 exposes ClipContent.getNoteTimeline(); 6.1.10 renamed it to getEventTimeline().
+     * Both return an EventTimeline.
+     */
+    private static EventTimeline contentTimeline(Object content) {
+        try {
+            java.lang.reflect.Method m;
+            try {
+                m = ClipContent.class.getMethod("getEventTimeline");
+            } catch (NoSuchMethodException e) {
+                m = ClipContent.class.getMethod("getNoteTimeline");
+            }
+            return (EventTimeline) m.invoke(content);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("cannot get clip content timeline: " + e, e);
+        }
     }
 
     private static int[] parseTimeSignature(String ts) {

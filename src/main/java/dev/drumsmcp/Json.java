@@ -1,9 +1,9 @@
 package dev.drumsmcp;
 
-final class Json {
+public final class Json {
     private Json() {}
 
-    static String quote(String s) {
+    public static String quote(String s) {
         if (s == null) return "null";
         StringBuilder sb = new StringBuilder(s.length() + 2);
         sb.append('"');
@@ -27,7 +27,7 @@ final class Json {
         return sb.toString();
     }
 
-    static String error(int status, String message) {
+    public static String error(int status, String message) {
         return "{\"ok\":false,\"status\":" + status + ",\"error\":" + quote(message) + "}";
     }
 }

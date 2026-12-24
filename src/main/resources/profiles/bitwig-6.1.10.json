@@ -1,0 +1,7923 @@
+{
+  "profileId": "bitwig-6.1.10",
+  "hostProducts": [
+    "Bitwig Studio"
+  ],
+  "hostVersions": [
+    "6.1.10"
+  ],
+  "apiVersionMin": 24,
+  "apiVersionMax": 26,
+  "classes": {
+    "app": {
+      "names": [
+        "com.bitwig.flt.app.OMF"
+      ]
+    },
+    "app.openFlag": {
+      "names": [
+        "com.bitwig.flt.app.tsN"
+      ]
+    },
+    "app.projectWindow": {
+      "names": [
+        "com.bitwig.flt.app.aiY"
+      ]
+    },
+    "application": {
+      "names": [
+        "com.bitwig.flt.app.ZCd"
+      ]
+    },
+    "arranger.clipFunctions": {
+      "names": [
+        "com.bitwig.flt.document.core.master.PBA"
+      ]
+    },
+    "arranger.clipLane": {
+      "names": [
+        "swB"
+      ]
+    },
+    "arranger.clipTimeline": {
+      "names": [
+        "cUG"
+      ]
+    },
+    "arranger.event": {
+      "names": [
+        "LKG"
+      ]
+    },
+    "arranger.lane": {
+      "names": [
+        "wPZ"
+      ]
+    },
+    "arranger.mainLane": {
+      "names": [
+        "lrl"
+      ]
+    },
+    "arranger.noteClip": {
+      "names": [
+        "aGL"
+      ]
+    },
+    "async.completion": {
+      "names": [
+        "com.bitwig.base.async.xF"
+      ]
+    },
+    "async.task": {
+      "names": [
+        "com.bitwig.base.async.jQN"
+      ]
+    },
+    "audio.content": {
+      "names": [
+        "mhh"
+      ]
+    },
+    "audio.event": {
+      "names": [
+        "vNa"
+      ]
+    },
+    "audio.eventExpressions": {
+      "names": [
+        "CVn"
+      ]
+    },
+    "audio.gainCurve": {
+      "names": [
+        "dTD"
+      ]
+    },
+    "audio.lane": {
+      "names": [
+        "jsp"
+      ]
+    },
+    "audio.quantizeSettings": {
+      "names": [
+        "cCh"
+      ]
+    },
+    "audio.quantizeSettingsBase": {
+      "names": [
+        "bRe"
+      ]
+    },
+    "audio.stretchMode": {
+      "names": [
+        "mvd"
+      ]
+    },
+    "audio.warpMap": {
+      "names": [
+        "dyH"
+      ]
+    },
+    "audio.warpPoint": {
+      "names": [
+        "ZpS"
+      ]
+    },
+    "automation.clip": {
+      "names": [
+        "OfM"
+      ]
+    },
+    "automation.decimalPoint": {
+      "names": [
+        "WtT"
+      ]
+    },
+    "automation.interpolation": {
+      "names": [
+        "o1h"
+      ]
+    },
+    "automation.lane": {
+      "names": [
+        "uWV"
+      ]
+    },
+    "automation.laneContent": {
+      "names": [
+        "wyE"
+      ]
+    },
+    "automation.laneSet": {
+      "names": [
+        "XTR"
+      ]
+    },
+    "automation.laneSlots": {
+      "names": [
+        "r3q"
+      ]
+    },
+    "automation.lanes": {
+      "names": [
+        "jY1"
+      ]
+    },
+    "automation.launcherSlot": {
+      "names": [
+        "tA"
+      ]
+    },
+    "automation.point": {
+      "names": [
+        "QKv"
+      ]
+    },
+    "automation.reference": {
+      "names": [
+        "com.bitwig.flt.document.core.master.aiY"
+      ]
+    },
+    "automation.target": {
+      "names": [
+        "com.bitwig.flt.document.core.iface.IBR"
+      ]
+    },
+    "automation.timeline": {
+      "names": [
+        "yHS"
+      ]
+    },
+    "automation.value": {
+      "names": [
+        "eU1"
+      ]
+    },
+    "catalog": {
+      "names": [
+        "com.bitwig.flt.packaging.core.nkx"
+      ]
+    },
+    "catalog.entry": {
+      "names": [
+        "com.bitwig.flt.packaging.core.HCJ"
+      ]
+    },
+    "catalog.kind": {
+      "names": [
+        "com.bitwig.flt.packaging.core.FaI"
+      ]
+    },
+    "chain": {
+      "names": [
+        "com.bitwig.flt.document.core.master.device.Jtq"
+      ]
+    },
+    "chain.base": {
+      "names": [
+        "com.bitwig.flt.document.core.master.UPl"
+      ]
+    },
+    "chain.channel": {
+      "names": [
+        "com.bitwig.flt.document.core.master.device.JwB"
+      ]
+    },
+    "chain.deviceList": {
+      "names": [
+        "com.bitwig.flt.document.core.master.device.IXS"
+      ]
+    },
+    "channel.mixer": {
+      "names": [
+        "JTD"
+      ]
+    },
+    "channel.mute": {
+      "names": [
+        "Q3H"
+      ]
+    },
+    "channel.pan": {
+      "names": [
+        "Vei"
+      ]
+    },
+    "channel.volume": {
+      "names": [
+        "vTG"
+      ]
+    },
+    "clip": {
+      "names": [
+        "fuq"
+      ]
+    },
+    "clip.audio": {
+      "names": [
+        "Ixq"
+      ]
+    },
+    "clip.copyContext": {
+      "names": [
+        "com.bitwig.flt.document.core.master.ZCd"
+      ]
+    },
+    "clip.copyMode": {
+      "names": [
+        "sd2"
+      ]
+    },
+    "clip.event": {
+      "names": [
+        "hCU"
+      ]
+    },
+    "clip.followAction": {
+      "names": [
+        "bR"
+      ]
+    },
+    "clip.instrument": {
+      "names": [
+        "ZY"
+      ]
+    },
+    "clip.launch": {
+      "names": [
+        "kBq"
+      ]
+    },
+    "clip.loopSettings": {
+      "names": [
+        "Zy"
+      ]
+    },
+    "clip.pattern": {
+      "names": [
+        "pse"
+      ]
+    },
+    "clip.patternUsers": {
+      "names": [
+        "wgp"
+      ]
+    },
+    "clip.playRange": {
+      "names": [
+        "ioH"
+      ]
+    },
+    "clip.playStart": {
+      "names": [
+        "wPh"
+      ]
+    },
+    "clip.playStop": {
+      "names": [
+        "SoL"
+      ]
+    },
+    "clip.timed": {
+      "names": [
+        "gBm"
+      ]
+    },
+    "clip.timing": {
+      "names": [
+        "TbJ"
+      ]
+    },
+    "device": {
+      "names": [
+        "com.bitwig.flt.document.core.master.device.TKh"
+      ]
+    },
+    "device.atomContents": {
+      "names": [
+        "com.bitwig.flt.document.core.master.device.VyR"
+      ]
+    },
+    "device.atomic": {
+      "names": [
+        "com.bitwig.flt.document.core.master.device.fkY"
+      ]
+    },
+    "device.base": {
+      "names": [
+        "PdY"
+      ]
+    },
+    "device.chain": {
+      "names": [
+        "com.bitwig.flt.document.core.master.wfa"
+      ]
+    },
+    "device.chainContainer": {
+      "names": [
+        "com.bitwig.flt.document.core.master.device.IWx"
+      ]
+    },
+    "device.chainSelector": {
+      "names": [
+        "U1f"
+      ]
+    },
+    "device.chainSet": {
+      "names": [
+        "com.bitwig.flt.document.core.master.device.jj"
+      ]
+    },
+    "device.component": {
+      "names": [
+        "com.bitwig.flt.document.core.master.device.A1A"
+      ]
+    },
+    "device.componentBase": {
+      "names": [
+        "com.bitwig.flt.document.core.master.device.tiN"
+      ]
+    },
+    "device.componentList": {
+      "names": [
+        "com.bitwig.flt.document.core.master.device.QOD"
+      ]
+    },
+    "device.contents": {
+      "names": [
+        "com.bitwig.flt.document.core.master.device.iAY"
+      ]
+    },
+    "device.contentsList": {
+      "names": [
+        "com.bitwig.flt.document.core.master.device.AHT"
+      ]
+    },
+    "device.drumChains": {
+      "names": [
+        "tmj"
+      ]
+    },
+    "device.drumPad": {
+      "names": [
+        "KzZ"
+      ]
+    },
+    "device.element": {
+      "names": [
+        "com.bitwig.flt.document.core.master.device.Qi"
+      ]
+    },
+    "device.hosted": {
+      "names": [
+        "com.bitwig.flt.document.core.master.device.alb"
+      ]
+    },
+    "device.layeredChains": {
+      "names": [
+        "com.bitwig.flt.document.core.master.device.juH"
+      ]
+    },
+    "device.list": {
+      "names": [
+        "com.bitwig.flt.document.core.master.device.SEN"
+      ]
+    },
+    "device.listBase": {
+      "names": [
+        "com.bitwig.flt.document.core.master.device.fBP"
+      ]
+    },
+    "device.named": {
+      "names": [
+        "com.bitwig.flt.document.core.master.device.u3l"
+      ]
+    },
+    "device.ownedComponent": {
+      "names": [
+        "com.bitwig.flt.document.core.master.device.TBX"
+      ]
+    },
+    "device.padSlot": {
+      "names": [
+        "ezZ"
+      ]
+    },
+    "device.parentNode": {
+      "names": [
+        "com.bitwig.flt.document.core.master.device.RFi"
+      ]
+    },
+    "device.pluginState": {
+      "names": [
+        "AJP"
+      ]
+    },
+    "device.selection": {
+      "names": [
+        "GBD"
+      ]
+    },
+    "device.tree": {
+      "names": [
+        "com.bitwig.flt.document.core.master.bjJ"
+      ]
+    },
+    "device.typed": {
+      "names": [
+        "com.bitwig.flt.document.core.master.device.Myd"
+      ]
+    },
+    "document": {
+      "names": [
+        "com.bitwig.flt.document.core.iface.esF"
+      ]
+    },
+    "document.channel": {
+      "names": [
+        "com.bitwig.flt.document.core.iface.iAY"
+      ]
+    },
+    "document.identified": {
+      "names": [
+        "com.bitwig.flt.document.core.iface.hWq"
+      ]
+    },
+    "document.named": {
+      "names": [
+        "com.bitwig.flt.document.core.iface.Myd"
+      ]
+    },
+    "document.undo": {
+      "names": [
+        "dgS"
+      ]
+    },
+    "event": {
+      "names": [
+        "Rxc"
+      ]
+    },
+    "event.enduring": {
+      "names": [
+        "jEg"
+      ]
+    },
+    "event.list": {
+      "names": [
+        "mPM"
+      ]
+    },
+    "event.timed": {
+      "names": [
+        "SeZ"
+      ]
+    },
+    "fade.shape": {
+      "names": [
+        "TRn"
+      ]
+    },
+    "grid.connectionSource": {
+      "names": [
+        "Wua"
+      ]
+    },
+    "grid.conversionContext": {
+      "names": [
+        "com.bitwig.flt.document.core.master.iXv"
+      ]
+    },
+    "grid.destinationInput": {
+      "names": [
+        "com.bitwig.flt.document.core.master.device.nkx"
+      ]
+    },
+    "grid.footprint": {
+      "names": [
+        "com.bitwig.flt.document.core.master.device.EYJ"
+      ]
+    },
+    "grid.input": {
+      "names": [
+        "com.bitwig.flt.document.core.master.device.Rzr"
+      ]
+    },
+    "grid.inputBase": {
+      "names": [
+        "com.bitwig.flt.document.core.master.device.UPl"
+      ]
+    },
+    "grid.insertion": {
+      "names": [
+        "ONm"
+      ]
+    },
+    "grid.internalChild.0": {
+      "names": [
+        "uVJ"
+      ]
+    },
+    "grid.internalChild.1": {
+      "names": [
+        "aNe"
+      ]
+    },
+    "grid.internalChild.2": {
+      "names": [
+        "sNO"
+      ]
+    },
+    "grid.internalChild.3": {
+      "names": [
+        "dMt"
+      ]
+    },
+    "grid.internalChild.4": {
+      "names": [
+        "ktC"
+      ]
+    },
+    "grid.internalChild.5": {
+      "names": [
+        "icC"
+      ]
+    },
+    "grid.internalChild.6": {
+      "names": [
+        "val"
+      ]
+    },
+    "grid.internalChild.7": {
+      "names": [
+        "com.bitwig.flt.document.core.master.device.unx"
+      ]
+    },
+    "grid.loadPolicy": {
+      "names": [
+        "j"
+      ]
+    },
+    "grid.loadResult": {
+      "names": [
+        "com.bitwig.flt.document.core.master.NZF"
+      ]
+    },
+    "grid.module": {
+      "names": [
+        "com.bitwig.flt.document.core.master.device.Uek"
+      ]
+    },
+    "grid.moduleDescriptor": {
+      "names": [
+        "com.bitwig.flt.device.xF"
+      ]
+    },
+    "grid.output": {
+      "names": [
+        "com.bitwig.flt.document.core.master.device.Z3H"
+      ]
+    },
+    "grid.outputBase": {
+      "names": [
+        "com.bitwig.flt.document.core.master.device.npB"
+      ]
+    },
+    "grid.patchGraph": {
+      "names": [
+        "com.bitwig.flt.document.core.master.device.mcM"
+      ]
+    },
+    "insertion.anchor": {
+      "names": [
+        "PAi"
+      ]
+    },
+    "insertion.audioImport": {
+      "names": [
+        "com.bitwig.flt.document.core.iface.clipboard.clip.FaI"
+      ]
+    },
+    "insertion.callback": {
+      "names": [
+        "jd3"
+      ]
+    },
+    "insertion.copyKind": {
+      "names": [
+        "zqh"
+      ]
+    },
+    "insertion.deviceChain": {
+      "names": [
+        "com.bitwig.flt.document.core.iface.clipboard.device.DeviceChainInsertionPoint"
+      ]
+    },
+    "insertion.devicesPayload": {
+      "names": [
+        "com.bitwig.flt.document.core.iface.clipboard.device.jkG"
+      ]
+    },
+    "insertion.filePayload": {
+      "names": [
+        "rLQ"
+      ]
+    },
+    "insertion.launcherClip": {
+      "names": [
+        "com.bitwig.flt.document.core.iface.clipboard.clip.LauncherClipInsertionPoint"
+      ]
+    },
+    "insertion.list": {
+      "names": [
+        "VL1"
+      ]
+    },
+    "insertion.modifiers": {
+      "names": [
+        "KfO"
+      ]
+    },
+    "insertion.payload": {
+      "names": [
+        "J1X"
+      ]
+    },
+    "insertion.point": {
+      "names": [
+        "zVN"
+      ]
+    },
+    "io.file": {
+      "names": [
+        "com.bitwig.base.io.IBR"
+      ]
+    },
+    "launcher.arrangerCopy": {
+      "names": [
+        "com.bitwig.flt.document.core.master.LSr"
+      ]
+    },
+    "launcher.copyPreview": {
+      "names": [
+        "com.bitwig.flt.document.core.master.JBn"
+      ]
+    },
+    "launcher.emptySlot": {
+      "names": [
+        "hiB"
+      ]
+    },
+    "launcher.laneSlot": {
+      "names": [
+        "iFK"
+      ]
+    },
+    "launcher.slot": {
+      "names": [
+        "klI"
+      ]
+    },
+    "launcher.slotBase": {
+      "names": [
+        "Pau"
+      ]
+    },
+    "launcher.trackSlot": {
+      "names": [
+        "KUX"
+      ]
+    },
+    "media.file": {
+      "names": [
+        "com.bitwig.flt.document.core.master.ZTR"
+      ]
+    },
+    "midi.parameter": {
+      "names": [
+        "gln"
+      ]
+    },
+    "midi.parameterType": {
+      "names": [
+        "VIN"
+      ]
+    },
+    "midi.parameters": {
+      "names": [
+        "la1"
+      ]
+    },
+    "mixer.channel": {
+      "names": [
+        "rF"
+      ]
+    },
+    "mixer.pan": {
+      "names": [
+        "ZQp"
+      ]
+    },
+    "mixer.send": {
+      "names": [
+        "Dnl"
+      ]
+    },
+    "mixer.sendLevel": {
+      "names": [
+        "HPF"
+      ]
+    },
+    "mixer.volume": {
+      "names": [
+        "q"
+      ]
+    },
+    "model.booleanProperty": {
+      "names": [
+        "com.bitwig.ramona.core.jQN"
+      ]
+    },
+    "model.context": {
+      "names": [
+        "com.bitwig.ramona.core.znd"
+      ]
+    },
+    "model.defaultContext": {
+      "names": [
+        "drA"
+      ]
+    },
+    "model.element": {
+      "names": [
+        "aba"
+      ]
+    },
+    "model.elementBase": {
+      "names": [
+        "anz"
+      ]
+    },
+    "model.enum": {
+      "names": [
+        "com.bitwig.ramona.core.evZ"
+      ]
+    },
+    "model.enumValue": {
+      "names": [
+        "com.bitwig.ramona.core.QOD"
+      ]
+    },
+    "model.executor": {
+      "names": [
+        "QEV"
+      ]
+    },
+    "model.floatProperty": {
+      "names": [
+        "com.bitwig.ramona.core.Myd"
+      ]
+    },
+    "model.integerValue": {
+      "names": [
+        "WZu"
+      ]
+    },
+    "model.labelled": {
+      "names": [
+        "KD"
+      ]
+    },
+    "model.lock": {
+      "names": [
+        "com.bitwig.ramona.core.fIB"
+      ]
+    },
+    "model.node": {
+      "names": [
+        "com.bitwig.ramona.core.hjh"
+      ]
+    },
+    "model.nodeBase": {
+      "names": [
+        "ftK"
+      ]
+    },
+    "model.object": {
+      "names": [
+        "com.bitwig.ramona.core.BCN"
+      ]
+    },
+    "model.objectProperty": {
+      "names": [
+        "com.bitwig.ramona.core.vWa"
+      ]
+    },
+    "model.observableBase": {
+      "names": [
+        "eGO"
+      ]
+    },
+    "model.property": {
+      "names": [
+        "com.bitwig.ramona.core.u3l"
+      ]
+    },
+    "model.propertyBase": {
+      "names": [
+        "com.bitwig.ramona.core.XVw"
+      ]
+    },
+    "model.selectable": {
+      "names": [
+        "com.bitwig.ramona.core.hYU"
+      ]
+    },
+    "model.thread": {
+      "names": [
+        "com.bitwig.ramona.core.voa"
+      ]
+    },
+    "model.tree": {
+      "names": [
+        "com.bitwig.ramona.core.kNj"
+      ]
+    },
+    "model.valueProperty": {
+      "names": [
+        "com.bitwig.ramona.core.Gvk"
+      ]
+    },
+    "modulation.labelledSource": {
+      "names": [
+        "mgg"
+      ]
+    },
+    "modulation.mapping": {
+      "names": [
+        "com.bitwig.flt.document.core.master.device.XlG"
+      ]
+    },
+    "modulation.mappingBase": {
+      "names": [
+        "com.bitwig.flt.document.core.master.device.wXF"
+      ]
+    },
+    "modulation.panelSource": {
+      "names": [
+        "XTf"
+      ]
+    },
+    "modulation.source": {
+      "names": [
+        "com.bitwig.flt.document.core.master.device.yXs"
+      ]
+    },
+    "modulation.sourceBase": {
+      "names": [
+        "com.bitwig.flt.document.core.master.device.cV"
+      ]
+    },
+    "modulation.transfer": {
+      "names": [
+        "jyu"
+      ]
+    },
+    "modulator": {
+      "names": [
+        "com.bitwig.flt.document.core.master.device.C3i"
+      ]
+    },
+    "modulator.base": {
+      "names": [
+        "com.bitwig.flt.document.core.master.device.LWA"
+      ]
+    },
+    "modulator.collection": {
+      "names": [
+        "com.bitwig.flt.document.core.master.device.zER"
+      ]
+    },
+    "modulator.collectionBase": {
+      "names": [
+        "com.bitwig.flt.document.core.master.device.pmN"
+      ]
+    },
+    "modulator.content": {
+      "names": [
+        "com.bitwig.flt.document.core.master.device.PLc"
+      ]
+    },
+    "modulator.contentsBase": {
+      "names": [
+        "com.bitwig.flt.document.core.master.device.sse"
+      ]
+    },
+    "modulator.insertionPoint": {
+      "names": [
+        "com.bitwig.flt.document.core.iface.clipboard.modulator.ModulatorGridInsertionPoint"
+      ]
+    },
+    "note": {
+      "names": [
+        "d2F"
+      ]
+    },
+    "note.clip": {
+      "names": [
+        "jTE"
+      ]
+    },
+    "note.clipContent": {
+      "names": [
+        "GrV"
+      ]
+    },
+    "note.editorSelection": {
+      "names": [
+        "UBz"
+      ]
+    },
+    "note.event": {
+      "names": [
+        "rev"
+      ]
+    },
+    "note.expression": {
+      "names": [
+        "n1"
+      ]
+    },
+    "note.expressionCurve": {
+      "names": [
+        "pgI"
+      ]
+    },
+    "note.expressionEdits": {
+      "names": [
+        "dR"
+      ]
+    },
+    "note.expressionLane": {
+      "names": [
+        "qpg"
+      ]
+    },
+    "note.expressionOwner": {
+      "names": [
+        "HR"
+      ]
+    },
+    "note.expressionPoint": {
+      "names": [
+        "WtT"
+      ]
+    },
+    "note.expressions": {
+      "names": [
+        "YvQ"
+      ]
+    },
+    "note.keyRow": {
+      "names": [
+        "NZt"
+      ]
+    },
+    "note.occurrence": {
+      "names": [
+        "Inq"
+      ]
+    },
+    "note.polyTimeline": {
+      "names": [
+        "puI"
+      ]
+    },
+    "note.row": {
+      "names": [
+        "Rzq"
+      ]
+    },
+    "note.rowEvents": {
+      "names": [
+        "USj"
+      ]
+    },
+    "note.rowOwner": {
+      "names": [
+        "omE"
+      ]
+    },
+    "note.rows": {
+      "names": [
+        "vg"
+      ]
+    },
+    "note.selection": {
+      "names": [
+        "Kc3"
+      ]
+    },
+    "panel.base": {
+      "names": [
+        "XgC"
+      ]
+    },
+    "panel.boolean": {
+      "names": [
+        "WuF"
+      ]
+    },
+    "panel.booleanBase": {
+      "names": [
+        "Etp"
+      ]
+    },
+    "panel.component": {
+      "names": [
+        "zWQ"
+      ]
+    },
+    "panel.identified": {
+      "names": [
+        "vzV"
+      ]
+    },
+    "panel.node": {
+      "names": [
+        "eeS"
+      ]
+    },
+    "panel.string": {
+      "names": [
+        "Xhk"
+      ]
+    },
+    "panel.stringBase": {
+      "names": [
+        "Ttj"
+      ]
+    },
+    "parameter": {
+      "names": [
+        "HXB"
+      ]
+    },
+    "parameter.bipolar": {
+      "names": [
+        "WVP"
+      ]
+    },
+    "parameter.bipolarBase": {
+      "names": [
+        "wG"
+      ]
+    },
+    "parameter.boolean": {
+      "names": [
+        "kEA"
+      ]
+    },
+    "parameter.booleanController": {
+      "names": [
+        "sxs"
+      ]
+    },
+    "parameter.chainSelector": {
+      "names": [
+        "yC"
+      ]
+    },
+    "parameter.controller": {
+      "names": [
+        "CuL"
+      ]
+    },
+    "parameter.derivedBoolean": {
+      "names": [
+        "BRw"
+      ]
+    },
+    "parameter.derivedBooleanBase": {
+      "names": [
+        "JDZ"
+      ]
+    },
+    "parameter.domain": {
+      "names": [
+        "fH"
+      ]
+    },
+    "parameter.enum": {
+      "names": [
+        "UPg"
+      ]
+    },
+    "parameter.enumController": {
+      "names": [
+        "rdG"
+      ]
+    },
+    "parameter.enumDefinition": {
+      "names": [
+        "aL"
+      ]
+    },
+    "parameter.float": {
+      "names": [
+        "XKL"
+      ]
+    },
+    "parameter.floatController": {
+      "names": [
+        "Az"
+      ]
+    },
+    "parameter.floatDefinition": {
+      "names": [
+        "aC"
+      ]
+    },
+    "parameter.identified": {
+      "names": [
+        "Jii"
+      ]
+    },
+    "parameter.integer": {
+      "names": [
+        "Ky1"
+      ]
+    },
+    "parameter.integerController": {
+      "names": [
+        "yTK"
+      ]
+    },
+    "parameter.integerDefinition": {
+      "names": [
+        "aT"
+      ]
+    },
+    "parameter.integerFormat": {
+      "names": [
+        "aV"
+      ]
+    },
+    "parameter.onOff": {
+      "names": [
+        "pKK"
+      ]
+    },
+    "parameter.option": {
+      "names": [
+        "aH"
+      ]
+    },
+    "parameter.range": {
+      "names": [
+        "bO"
+      ]
+    },
+    "parameter.reference": {
+      "names": [
+        "com.bitwig.flt.document.core.master.iK"
+      ]
+    },
+    "parameter.target": {
+      "names": [
+        "opH"
+      ]
+    },
+    "parameter.text": {
+      "names": [
+        "fK"
+      ]
+    },
+    "parameter.textOption": {
+      "names": [
+        "fF"
+      ]
+    },
+    "parameter.timeSignatureDefinition": {
+      "names": [
+        "bG"
+      ]
+    },
+    "parameter.unit": {
+      "names": [
+        "fJ"
+      ]
+    },
+    "parameter.unitOwner": {
+      "names": [
+        "aE"
+      ]
+    },
+    "parameter.valueDefinition": {
+      "names": [
+        "iwW"
+      ]
+    },
+    "plugins.clapReader": {
+      "names": [
+        "com.bitwig.flt.library.metadata.reader.uZU"
+      ]
+    },
+    "plugins.entry": {
+      "names": [
+        "com.bitwig.flt.library.metadata.master.UPl"
+      ]
+    },
+    "plugins.readers": {
+      "names": [
+        "com.bitwig.flt.library.metadata.reader.fBP"
+      ]
+    },
+    "plugins.vst2Reader": {
+      "names": [
+        "com.bitwig.flt.library.metadata.reader.fSU"
+      ]
+    },
+    "plugins.vst3Reader": {
+      "names": [
+        "com.bitwig.flt.library.metadata.reader.IBR"
+      ]
+    },
+    "prefs.audio": {
+      "names": [
+        "com.bitwig.flt.prefs.EDZ"
+      ]
+    },
+    "prefs.audioBackend": {
+      "names": [
+        "com.bitwig.flt.prefs.rTw"
+      ]
+    },
+    "prefs.audioBus": {
+      "names": [
+        "com.bitwig.flt.prefs.PIp"
+      ]
+    },
+    "prefs.audioBusList": {
+      "names": [
+        "com.bitwig.flt.prefs.Bxz"
+      ]
+    },
+    "prefs.audioBuses": {
+      "names": [
+        "com.bitwig.flt.prefs.BgD"
+      ]
+    },
+    "prefs.audioSettings": {
+      "names": [
+        "com.bitwig.flt.prefs.Zvh"
+      ]
+    },
+    "prefs.controller": {
+      "names": [
+        "com.bitwig.flt.prefs.eei"
+      ]
+    },
+    "prefs.controllerSettings": {
+      "names": [
+        "com.bitwig.flt.prefs.jaY"
+      ]
+    },
+    "prefs.controllers": {
+      "names": [
+        "com.bitwig.flt.prefs.q1"
+      ]
+    },
+    "prefs.noteInput": {
+      "names": [
+        "com.bitwig.flt.prefs.ycS"
+      ]
+    },
+    "preset.document": {
+      "names": [
+        "CoF"
+      ]
+    },
+    "preset.metadata": {
+      "names": [
+        "nOE"
+      ]
+    },
+    "project": {
+      "names": [
+        "com.bitwig.flt.document.core.master.nB3"
+      ]
+    },
+    "project.delegate": {
+      "names": [
+        "com.bitwig.flt.document.core.master.EiW"
+      ]
+    },
+    "project.keySignature": {
+      "names": [
+        "giF"
+      ]
+    },
+    "project.keySignatureBase": {
+      "names": [
+        "Kce"
+      ]
+    },
+    "project.missingFileSet": {
+      "names": [
+        "com.bitwig.flt.document.core.master.RcE"
+      ]
+    },
+    "project.rootKeyParam": {
+      "names": [
+        "bFB"
+      ]
+    },
+    "project.scaleDefinition": {
+      "names": [
+        "zSR"
+      ]
+    },
+    "project.scaleParam": {
+      "names": [
+        "tfF"
+      ]
+    },
+    "project.state": {
+      "names": [
+        "com.bitwig.flt.document.core.master.SzI"
+      ]
+    },
+    "project.tonalSpace": {
+      "names": [
+        "Ead"
+      ]
+    },
+    "project.tonalSpaceBase": {
+      "names": [
+        "wT"
+      ]
+    },
+    "project.transport": {
+      "names": [
+        "wli"
+      ]
+    },
+    "project.undoManager": {
+      "names": [
+        "com.bitwig.flt.document.core.master.nk"
+      ]
+    },
+    "proxy.clipSlot": {
+      "names": [
+        "com.bitwig.flt.control_surface.proxy.ClipLauncherSlotProxy"
+      ]
+    },
+    "proxy.controlSurface": {
+      "names": [
+        "com.bitwig.flt.control_surface.proxy.ControlSurfaceProxy"
+      ]
+    },
+    "proxy.project": {
+      "names": [
+        "com.bitwig.flt.control_surface.proxy.ProjectProxy"
+      ]
+    },
+    "quantize.grid": {
+      "names": [
+        "fg"
+      ]
+    },
+    "quantize.settings": {
+      "names": [
+        "SzT"
+      ]
+    },
+    "quantize.subdivision": {
+      "names": [
+        "fh"
+      ]
+    },
+    "remote.devicePages": {
+      "names": [
+        "com.bitwig.flt.document.core.master.device.VQm"
+      ]
+    },
+    "remote.host": {
+      "names": [
+        "com.bitwig.flt.document.core.master.device.iWo"
+      ]
+    },
+    "remote.hostDevicePages": {
+      "names": [
+        "com.bitwig.flt.document.core.master.device.dd3"
+      ]
+    },
+    "remote.hostPresetPages": {
+      "names": [
+        "com.bitwig.flt.document.core.master.device.GYi"
+      ]
+    },
+    "remote.page": {
+      "names": [
+        "com.bitwig.flt.document.core.master.device.AkA"
+      ]
+    },
+    "remote.pageBase": {
+      "names": [
+        "com.bitwig.flt.document.core.master.device.gkE"
+      ]
+    },
+    "remote.pageInterface": {
+      "names": [
+        "BW2"
+      ]
+    },
+    "remote.pageListBase": {
+      "names": [
+        "com.bitwig.flt.document.core.master.device.tLO"
+      ]
+    },
+    "remote.presetPages": {
+      "names": [
+        "com.bitwig.flt.document.core.master.device.pzG"
+      ]
+    },
+    "remote.presetPagesBase": {
+      "names": [
+        "com.bitwig.flt.document.core.master.device.Iaq"
+      ]
+    },
+    "remote.slot": {
+      "names": [
+        "com.bitwig.flt.document.core.master.device.rTw"
+      ]
+    },
+    "remote.slotBase": {
+      "names": [
+        "com.bitwig.flt.document.core.master.device.YpT"
+      ]
+    },
+    "remote.slotTarget": {
+      "names": [
+        "com.bitwig.flt.document.core.iface.Gvk"
+      ]
+    },
+    "render.bounceJob": {
+      "names": [
+        "iKK"
+      ]
+    },
+    "render.bounceOperation": {
+      "names": [
+        "ZaI"
+      ]
+    },
+    "render.bounceOptions": {
+      "names": [
+        "nAC"
+      ]
+    },
+    "render.bounceRequest": {
+      "names": [
+        "S2S"
+      ]
+    },
+    "render.bounceTimeline": {
+      "names": [
+        "dH"
+      ]
+    },
+    "render.bouncer": {
+      "names": [
+        "com.bitwig.flt.document.core.master.PBA"
+      ]
+    },
+    "render.exportJob": {
+      "names": [
+        "oDV"
+      ]
+    },
+    "render.exporter": {
+      "names": [
+        "com.bitwig.flt.document.core.iface.TKh"
+      ]
+    },
+    "render.flacDepth": {
+      "names": [
+        "n2q"
+      ]
+    },
+    "render.job": {
+      "names": [
+        "sP"
+      ]
+    },
+    "render.mp3Quality": {
+      "names": [
+        "yw3"
+      ]
+    },
+    "render.newTrackBounceJob": {
+      "names": [
+        "JOd"
+      ]
+    },
+    "render.opusQuality": {
+      "names": [
+        "JLO"
+      ]
+    },
+    "render.tap": {
+      "names": [
+        "mkd"
+      ]
+    },
+    "render.vorbisQuality": {
+      "names": [
+        "jMV"
+      ]
+    },
+    "render.wavDepth": {
+      "names": [
+        "QW2"
+      ]
+    },
+    "routing.allInputs": {
+      "names": [
+        "tET"
+      ]
+    },
+    "routing.audioDestination": {
+      "names": [
+        "ygl"
+      ]
+    },
+    "routing.audioIn": {
+      "names": [
+        "vyZ"
+      ]
+    },
+    "routing.audioSidechain": {
+      "names": [
+        "Vrv"
+      ]
+    },
+    "routing.bus": {
+      "names": [
+        "jaV"
+      ]
+    },
+    "routing.busDescriptor": {
+      "names": [
+        "vyr"
+      ]
+    },
+    "routing.channel": {
+      "names": [
+        "fwd"
+      ]
+    },
+    "routing.component": {
+      "names": [
+        "WAR"
+      ]
+    },
+    "routing.controllerDescriptor": {
+      "names": [
+        "DcV"
+      ]
+    },
+    "routing.controllerSource": {
+      "names": [
+        "jWv"
+      ]
+    },
+    "routing.destination": {
+      "names": [
+        "XSc"
+      ]
+    },
+    "routing.destinationSelector": {
+      "names": [
+        "fAz"
+      ]
+    },
+    "routing.hardwareAudioSource": {
+      "names": [
+        "ZtB"
+      ]
+    },
+    "routing.hardwareDescriptor": {
+      "names": [
+        "ztL"
+      ]
+    },
+    "routing.hardwarePort": {
+      "names": [
+        "MOh"
+      ]
+    },
+    "routing.keyboardInput": {
+      "names": [
+        "J2x"
+      ]
+    },
+    "routing.named": {
+      "names": [
+        "X2Q"
+      ]
+    },
+    "routing.noteDestination": {
+      "names": [
+        "tIf"
+      ]
+    },
+    "routing.noteInputTarget": {
+      "names": [
+        "WA"
+      ]
+    },
+    "routing.noteSidechain": {
+      "names": [
+        "Y2H"
+      ]
+    },
+    "routing.onscreenKeyboard": {
+      "names": [
+        "mqh"
+      ]
+    },
+    "routing.pluginSidechain": {
+      "names": [
+        "sSa"
+      ]
+    },
+    "routing.postFader": {
+      "names": [
+        "PDi"
+      ]
+    },
+    "routing.preFader": {
+      "names": [
+        "bmf"
+      ]
+    },
+    "routing.selectable": {
+      "names": [
+        "CNH"
+      ]
+    },
+    "routing.source": {
+      "names": [
+        "YWl"
+      ]
+    },
+    "routing.sourceGroup": {
+      "names": [
+        "pXr"
+      ]
+    },
+    "routing.sourceSelector": {
+      "names": [
+        "cGX"
+      ]
+    },
+    "routing.trackNotes": {
+      "names": [
+        "sJX"
+      ]
+    },
+    "sample.beatRate": {
+      "names": [
+        "cK"
+      ]
+    },
+    "sample.multisample": {
+      "names": [
+        "JDm"
+      ]
+    },
+    "sample.resource": {
+      "names": [
+        "wv1"
+      ]
+    },
+    "sample.single": {
+      "names": [
+        "BYh"
+      ]
+    },
+    "sample.slice": {
+      "names": [
+        "kxM"
+      ]
+    },
+    "sample.sliceAssignment": {
+      "names": [
+        "ch"
+      ]
+    },
+    "sample.sliceBase": {
+      "names": [
+        "F3"
+      ]
+    },
+    "sample.sliceItem": {
+      "names": [
+        "fS"
+      ]
+    },
+    "sample.sliced": {
+      "names": [
+        "aQV"
+      ]
+    },
+    "sample.slicedBase": {
+      "names": [
+        "uAy"
+      ]
+    },
+    "sample.slicingMode": {
+      "names": [
+        "dB"
+      ]
+    },
+    "sample.zoneBase": {
+      "names": [
+        "kMF"
+      ]
+    },
+    "sample.zoneSample": {
+      "names": [
+        "JaL"
+      ]
+    },
+    "sampler": {
+      "names": [
+        "IxZ"
+      ]
+    },
+    "sampler.device": {
+      "names": [
+        "com.bitwig.flt.document.core.master.device.OnC"
+      ]
+    },
+    "sampler.factory": {
+      "names": [
+        "com.bitwig.flt.document.core.master.device.j2M"
+      ]
+    },
+    "sampler.resourceComponent": {
+      "names": [
+        "dut"
+      ]
+    },
+    "sampler.resourceSlot": {
+      "names": [
+        "mlX"
+      ]
+    },
+    "selection.arranger": {
+      "names": [
+        "zRt"
+      ]
+    },
+    "selection.arrangerObjects": {
+      "names": [
+        "Gyv"
+      ]
+    },
+    "selection.base": {
+      "names": [
+        "wSp"
+      ]
+    },
+    "selection.channels": {
+      "names": [
+        "mq"
+      ]
+    },
+    "selection.descriptor": {
+      "names": [
+        "uDR"
+      ]
+    },
+    "selection.document": {
+      "names": [
+        "vTh"
+      ]
+    },
+    "selection.documentBase": {
+      "names": [
+        "zFb"
+      ]
+    },
+    "selection.editable": {
+      "names": [
+        "ugL"
+      ]
+    },
+    "selection.editor": {
+      "names": [
+        "Kc3"
+      ]
+    },
+    "selection.itemHandler": {
+      "names": [
+        "ygg"
+      ]
+    },
+    "selection.items": {
+      "names": [
+        "HYf"
+      ]
+    },
+    "selection.objects": {
+      "names": [
+        "bhO"
+      ]
+    },
+    "selection.panel": {
+      "names": [
+        "LXU"
+      ]
+    },
+    "selection.time": {
+      "names": [
+        "LTT"
+      ]
+    },
+    "selection.timeBase": {
+      "names": [
+        "DAf"
+      ]
+    },
+    "selection.tracks": {
+      "names": [
+        "grq"
+      ]
+    },
+    "slice.arrangerSource": {
+      "names": [
+        "qQy"
+      ]
+    },
+    "slice.destination": {
+      "names": [
+        "URn"
+      ]
+    },
+    "slice.drumMachine": {
+      "names": [
+        "LcU"
+      ]
+    },
+    "slice.inPlaceMode": {
+      "names": [
+        "cr"
+      ]
+    },
+    "slice.launcherSource": {
+      "names": [
+        "GEc"
+      ]
+    },
+    "slice.mode": {
+      "names": [
+        "ct"
+      ]
+    },
+    "slice.multisample": {
+      "names": [
+        "LYi"
+      ]
+    },
+    "slice.slicer": {
+      "names": [
+        "ggc"
+      ]
+    },
+    "slice.source": {
+      "names": [
+        "VZu"
+      ]
+    },
+    "slice.splitter": {
+      "names": [
+        "tYe"
+      ]
+    },
+    "steps.array": {
+      "names": [
+        "Izn"
+      ]
+    },
+    "steps.base": {
+      "names": [
+        "nwT"
+      ]
+    },
+    "stretch.clipOperation": {
+      "names": [
+        "mKl"
+      ]
+    },
+    "stretch.operation": {
+      "names": [
+        "KPO"
+      ]
+    },
+    "time.positioned": {
+      "names": [
+        "sNx"
+      ]
+    },
+    "time.range": {
+      "names": [
+        "Hc"
+      ]
+    },
+    "time.sized": {
+      "names": [
+        "prB"
+      ]
+    },
+    "timeline": {
+      "names": [
+        "MAM"
+      ]
+    },
+    "timeline.insertContext": {
+      "names": [
+        "dH"
+      ]
+    },
+    "track": {
+      "names": [
+        "com.bitwig.flt.document.core.iface.y1s"
+      ]
+    },
+    "track.alias": {
+      "names": [
+        "kDX"
+      ]
+    },
+    "track.channel": {
+      "names": [
+        "DM"
+      ]
+    },
+    "track.group": {
+      "names": [
+        "com.bitwig.flt.document.core.iface.LI"
+      ]
+    },
+    "track.groupNode": {
+      "names": [
+        "com.bitwig.flt.document.core.master.N1A"
+      ]
+    },
+    "track.kind": {
+      "names": [
+        "fB"
+      ]
+    },
+    "track.mixer": {
+      "names": [
+        "com.bitwig.flt.document.core.master.J1X"
+      ]
+    },
+    "track.player": {
+      "names": [
+        "fwd"
+      ]
+    },
+    "track.root": {
+      "names": [
+        "com.bitwig.flt.document.core.master.tTS"
+      ]
+    },
+    "track.selections": {
+      "names": [
+        "IEF"
+      ]
+    },
+    "trackControls": {
+      "names": [
+        "com.bitwig.flt.document.core.master.device.SXK"
+      ]
+    },
+    "transport.tempo": {
+      "names": [
+        "Mbe"
+      ]
+    },
+    "transport.timeSignature": {
+      "names": [
+        "zjN"
+      ]
+    },
+    "transport.timeSignatureCodec": {
+      "names": [
+        "esF"
+      ]
+    },
+    "ui.arrangerPanel": {
+      "names": [
+        "aZk"
+      ]
+    },
+    "ui.arrangerPanelKind": {
+      "names": [
+        "ajX"
+      ]
+    },
+    "ui.arrangerWidget": {
+      "names": [
+        "aZc"
+      ]
+    },
+    "ui.dialog": {
+      "names": [
+        "dvk"
+      ]
+    },
+    "ui.dialogBase": {
+      "names": [
+        "dvn"
+      ]
+    },
+    "ui.dialogWindow": {
+      "names": [
+        "dpU"
+      ]
+    },
+    "ui.focusState": {
+      "names": [
+        "dqT"
+      ]
+    },
+    "ui.focusable": {
+      "names": [
+        "dxh"
+      ]
+    },
+    "ui.launcherWidget": {
+      "names": [
+        "aFN"
+      ]
+    },
+    "ui.mainView": {
+      "names": [
+        "aCO"
+      ]
+    },
+    "ui.mainWindow": {
+      "names": [
+        "aDi"
+      ]
+    },
+    "ui.messageDialog": {
+      "names": [
+        "duU"
+      ]
+    },
+    "ui.panel": {
+      "names": [
+        "aZv"
+      ]
+    },
+    "ui.root": {
+      "names": [
+        "dtq"
+      ]
+    },
+    "ui.timeline": {
+      "names": [
+        "com.bitwig.flt.widget.core.timeline.fSU"
+      ]
+    },
+    "ui.timelinePanel": {
+      "names": [
+        "aFZ"
+      ]
+    },
+    "ui.widget": {
+      "names": [
+        "dws"
+      ]
+    },
+    "ui.window": {
+      "names": [
+        "aCy"
+      ]
+    },
+    "ui.windowRoot": {
+      "names": [
+        "dts"
+      ]
+    },
+    "value.scale": {
+      "names": [
+        "nXz"
+      ]
+    },
+    "voicing": {
+      "names": [
+        "Kax"
+      ]
+    },
+    "voicing.base": {
+      "names": [
+        "IsS"
+      ]
+    },
+    "voicing.monoModeKind": {
+      "names": [
+        "yl3"
+      ]
+    },
+    "voicing.notePriorityKind": {
+      "names": [
+        "Mkb"
+      ]
+    },
+    "voicing.retriggerModeKind": {
+      "names": [
+        "D3P"
+      ]
+    },
+    "KFJ": {
+      "names": [
+        "jsp"
+      ]
+    },
+    "xNw": {
+      "names": [
+        "mvd"
+      ]
+    },
+    "tMn": {
+      "names": [
+        "TRn"
+      ]
+    },
+    "LPO": {
+      "names": [
+        "KC3"
+      ]
+    },
+    "Zco": {
+      "names": [
+        "u1"
+      ]
+    },
+    "j1w": {
+      "names": [
+        "WkF"
+      ]
+    },
+    "FhA": {
+      "names": [
+        "uxl"
+      ]
+    },
+    "ApiTrack": {
+      "names": [
+        "com.bitwig.flt.document.api.document.ApiTrack"
+      ]
+    },
+    "cyG": {
+      "names": [
+        "fwd"
+      ]
+    },
+    "TEy": {
+      "names": [
+        "com.bitwig.flt.document.core.iface.esF"
+      ]
+    },
+    "Eke": {
+      "names": [
+        "com.bitwig.ramona.core.FaI"
+      ]
+    },
+    "zab": {
+      "names": [
+        "com.bitwig.ramona.core.hjh"
+      ]
+    },
+    "e1r": {
+      "names": [
+        "mKl"
+      ]
+    },
+    "bNp": {
+      "names": [
+        "kOJ"
+      ]
+    },
+    "undo.listener": {
+      "names": [
+        "com.bitwig.flt.document.core.master.fIB"
+      ]
+    },
+    "B1h": {
+      "names": [
+        "Bnd"
+      ]
+    },
+    "wH2": {
+      "names": [
+        "aGL"
+      ]
+    },
+    "Gfi": {
+      "names": [
+        "com.bitwig.flt.app.ZCd"
+      ]
+    },
+    "mxy": {
+      "names": [
+        "FvQ"
+      ]
+    },
+    "pp": {
+      "names": [
+        "cUG"
+      ]
+    },
+    "VFo": {
+      "names": [
+        "fgE"
+      ]
+    },
+    "IOn": {
+      "names": [
+        "gDX"
+      ]
+    },
+    "caH": {
+      "names": [
+        "Tkn"
+      ]
+    },
+    "sZm": {
+      "names": [
+        "AkP"
+      ]
+    },
+    "vCg": {
+      "names": [
+        "OWO"
+      ]
+    },
+    "QiB": {
+      "names": [
+        "mhh"
+      ]
+    },
+    "qan": {
+      "names": [
+        "vNa"
+      ]
+    },
+    "Wvq": {
+      "names": [
+        "uOQ"
+      ]
+    },
+    "QWP": {
+      "names": [
+        "com.bitwig.flt.document.core.master.ZTR"
+      ]
+    },
+    "N2N": {
+      "names": [
+        "eWX"
+      ]
+    },
+    "yoJ": {
+      "names": [
+        "d2F"
+      ]
+    },
+    "KTc": {
+      "names": [
+        "hCU"
+      ]
+    },
+    "VMs": {
+      "names": [
+        "Ixq"
+      ]
+    },
+    "haH": {
+      "names": [
+        "ZY"
+      ]
+    }
+  },
+  "methods": {
+    "app.asyncExec": {
+      "class": "app",
+      "names": [
+        "asyncExec"
+      ],
+      "desc": "(Ljava/lang/Runnable;)V"
+    },
+    "app.documentWindow": {
+      "class": "app",
+      "names": [
+        "t3"
+      ],
+      "desc": "(Lcom/bitwig/flt/document/core/master/nB3;)Lcom/bitwig/flt/app/aiY;"
+    },
+    "app.exportMidi": {
+      "class": "app",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(LaCy;Ljava/io/File;Ljava/lang/Runnable;)V"
+    },
+    "app.isDocumentThread": {
+      "class": "app",
+      "names": [
+        "isEventDispatchThread"
+      ],
+      "desc": "()Z"
+    },
+    "app.openProject": {
+      "class": "app",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(Ljava/lang/String;Lcom/bitwig/flt/document/core/master/EiW;Ljava/util/Set;Lcom/bitwig/base/async/xF;)V"
+    },
+    "app.presetCreator": {
+      "class": "app",
+      "names": [
+        "Mnm"
+      ],
+      "desc": "()Ljava/lang/String;"
+    },
+    "app.projectsRoot": {
+      "class": "app",
+      "names": [
+        "c3L"
+      ],
+      "desc": "()Ljava/io/File;"
+    },
+    "app.resource": {
+      "class": "app",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(Ljava/util/UUID;)Ljava/io/File;"
+    },
+    "app.saveProject": {
+      "class": "app",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(LaCy;Ljava/io/File;ZZLcom/bitwig/base/async/jQN;)V"
+    },
+    "app.singleton": {
+      "class": "app",
+      "names": [
+        "WQ"
+      ],
+      "desc": "()Lcom/bitwig/flt/app/OMF;"
+    },
+    "application.controllers": {
+      "class": "application",
+      "names": [
+        "Qlb"
+      ],
+      "desc": "()Lcom/bitwig/flt/prefs/jaY;"
+    },
+    "application.mainWindow": {
+      "class": "application",
+      "names": [
+        "Riv"
+      ],
+      "desc": "()LaDi;"
+    },
+    "application.resource": {
+      "class": "application",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(Ljava/util/UUID;)Ljava/io/File;"
+    },
+    "application.singleton": {
+      "class": "application",
+      "names": [
+        "z31"
+      ],
+      "desc": "()Lcom/bitwig/flt/app/ZCd;"
+    },
+    "arranger.clipFunctions.consolidate": {
+      "class": "arranger.clipFunctions",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(Lcom/bitwig/flt/document/core/master/nB3;Ljava/util/Collection;LKc3;)V"
+    },
+    "arranger.clipLane.timeline": {
+      "class": "arranger.clipLane",
+      "names": [
+        "MEj"
+      ],
+      "desc": "()LcUG;"
+    },
+    "arranger.lane.copyFromLauncher": {
+      "class": "arranger.lane",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(Ljava/util/List;LiFK;DLsd2;ZLKc3;Lcom/bitwig/base/async/jQN;)V"
+    },
+    "arranger.noteClip.create": {
+      "class": "arranger.noteClip",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(DD)LaGL;"
+    },
+    "async.completion.error": {
+      "class": "async.completion",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(Ljava/lang/String;)V"
+    },
+    "async.completion.fail": {
+      "class": "async.completion",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(Ljava/lang/Exception;)V"
+    },
+    "async.completion.succeed": {
+      "class": "async.completion",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(Ljava/lang/Object;)V"
+    },
+    "async.task.completed": {
+      "class": "async.task",
+      "names": [
+        "taskCompleted"
+      ],
+      "desc": "()V"
+    },
+    "async.task.failed": {
+      "class": "async.task",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(Ljava/lang/Exception;)V"
+    },
+    "async.task.refused": {
+      "class": "async.task",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(Ljava/lang/String;)V"
+    },
+    "async.task.succeeded": {
+      "class": "async.task",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(Ljava/lang/Object;)V"
+    },
+    "audio.content.lanes": {
+      "class": "audio.content",
+      "names": [
+        "Nr"
+      ],
+      "desc": "()Ljava/util/List;"
+    },
+    "audio.event.expressions": {
+      "class": "audio.event",
+      "names": [
+        "isH"
+      ],
+      "desc": "()LCVn;"
+    },
+    "audio.event.file": {
+      "class": "audio.event",
+      "names": [
+        "oFb"
+      ],
+      "desc": "()Lcom/bitwig/flt/document/core/master/ZTR;"
+    },
+    "audio.event.sampleEnd": {
+      "class": "audio.event",
+      "names": [
+        "Qlb"
+      ],
+      "desc": "()D"
+    },
+    "audio.event.sampleStart": {
+      "class": "audio.event",
+      "names": [
+        "gCT"
+      ],
+      "desc": "()D"
+    },
+    "audio.event.stretchMode": {
+      "class": "audio.event",
+      "names": [
+        "Jib"
+      ],
+      "desc": "()Lmvd;"
+    },
+    "audio.event.warpMap": {
+      "class": "audio.event",
+      "names": [
+        "sPF"
+      ],
+      "desc": "()LdyH;"
+    },
+    "audio.eventExpressions.gain": {
+      "class": "audio.eventExpressions",
+      "names": [
+        "ugg"
+      ],
+      "desc": "()LdTD;"
+    },
+    "audio.gainCurve.changeDb": {
+      "class": "audio.gainCurve",
+      "names": [
+        "i"
+      ],
+      "desc": "(D)V"
+    },
+    "audio.lane.events": {
+      "class": "audio.lane",
+      "names": [
+        "sxw"
+      ],
+      "desc": "()Ljava/util/List;"
+    },
+    "audio.quantizeSettings.create": {
+      "class": "audio.quantizeSettings",
+      "names": [
+        "z31"
+      ],
+      "desc": "()LcCh;"
+    },
+    "audio.quantizeSettingsBase.keepBeatMarkers": {
+      "class": "audio.quantizeSettingsBase",
+      "names": [
+        "upb"
+      ],
+      "desc": "()Lcom/bitwig/ramona/core/jQN;"
+    },
+    "audio.quantizeSettingsBase.onsetSensitivity": {
+      "class": "audio.quantizeSettingsBase",
+      "names": [
+        "sxw"
+      ],
+      "desc": "()Lcom/bitwig/ramona/core/Myd;"
+    },
+    "audio.warpMap.points": {
+      "class": "audio.warpMap",
+      "names": [
+        "FUU"
+      ],
+      "desc": "()Ljava/util/List;"
+    },
+    "audio.warpPoint.sampleTime": {
+      "class": "audio.warpPoint",
+      "names": [
+        "sxw"
+      ],
+      "desc": "()D"
+    },
+    "audio.warpPoint.tempo": {
+      "class": "audio.warpPoint",
+      "names": [
+        "cAX"
+      ],
+      "desc": "()D"
+    },
+    "automation.clip.points": {
+      "class": "automation.clip",
+      "names": [
+        "z31"
+      ],
+      "desc": "()LyHS;"
+    },
+    "automation.decimalPoint.setSpread": {
+      "class": "automation.decimalPoint",
+      "names": [
+        "oUy"
+      ],
+      "desc": "(D)V"
+    },
+    "automation.decimalPoint.spread": {
+      "class": "automation.decimalPoint",
+      "names": [
+        "dT_"
+      ],
+      "desc": "()D"
+    },
+    "automation.lane.content": {
+      "class": "automation.lane",
+      "names": [
+        "BEU"
+      ],
+      "desc": "()LwyE;"
+    },
+    "automation.lane.createClip": {
+      "class": "automation.lane",
+      "names": [
+        "PDZ"
+      ],
+      "desc": "(ID)V"
+    },
+    "automation.lane.follows": {
+      "class": "automation.lane",
+      "names": [
+        "sPF"
+      ],
+      "desc": "(Z)Z"
+    },
+    "automation.lane.parameter": {
+      "class": "automation.lane",
+      "names": [
+        "neY"
+      ],
+      "desc": "()LHXB;"
+    },
+    "automation.lane.slots": {
+      "class": "automation.lane",
+      "names": [
+        "Skw"
+      ],
+      "desc": "()Lr3q;"
+    },
+    "automation.laneContent.clearRange": {
+      "class": "automation.laneContent",
+      "names": [
+        "FUU"
+      ],
+      "desc": "(DDZ)V"
+    },
+    "automation.laneContent.insertClip": {
+      "class": "automation.laneContent",
+      "names": [
+        "oUy"
+      ],
+      "desc": "(DDLKc3;)V"
+    },
+    "automation.laneContent.points": {
+      "class": "automation.laneContent",
+      "names": [
+        "xbu"
+      ],
+      "desc": "()LyHS;"
+    },
+    "automation.laneSet.add": {
+      "class": "automation.laneSet",
+      "names": [
+        "PDZ"
+      ],
+      "desc": "(Lcom/bitwig/flt/document/core/iface/IBR;ZZZ)LuWV;"
+    },
+    "automation.laneSet.find": {
+      "class": "automation.laneSet",
+      "names": [
+        "oUy"
+      ],
+      "desc": "(Lcom/bitwig/flt/document/core/iface/IBR;)LuWV;"
+    },
+    "automation.laneSet.lanes": {
+      "class": "automation.laneSet",
+      "names": [
+        "sxw"
+      ],
+      "desc": "()Ljava/util/List;"
+    },
+    "automation.laneSlots.slot": {
+      "class": "automation.laneSlots",
+      "names": [
+        "cyM"
+      ],
+      "desc": "(I)LtA;"
+    },
+    "automation.launcherSlot.clip": {
+      "class": "automation.launcherSlot",
+      "names": [
+        "GKD"
+      ],
+      "desc": "()LOfM;"
+    },
+    "automation.point.curve": {
+      "class": "automation.point",
+      "names": [
+        "dV_"
+      ],
+      "desc": "()D"
+    },
+    "automation.reference.of": {
+      "class": "automation.reference",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(LHXB;)Lcom/bitwig/flt/document/core/master/aiY;"
+    },
+    "automation.reference.range": {
+      "class": "automation.reference",
+      "names": [
+        "gou"
+      ],
+      "desc": "()LbO;"
+    },
+    "automation.timeline.insert": {
+      "class": "automation.timeline",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(LRxc;I)V"
+    },
+    "automation.timeline.range": {
+      "class": "automation.timeline",
+      "names": [
+        "Nr"
+      ],
+      "desc": "()LbO;"
+    },
+    "automation.value.interpolation": {
+      "class": "automation.value",
+      "names": [
+        "upb"
+      ],
+      "desc": "()Lo1h;"
+    },
+    "automation.value.raw": {
+      "class": "automation.value",
+      "names": [
+        "z31"
+      ],
+      "desc": "()D"
+    },
+    "catalog.entries": {
+      "class": "catalog",
+      "names": [
+        "sxw"
+      ],
+      "desc": "()Ljava/util/List;"
+    },
+    "catalog.entry.id": {
+      "class": "catalog.entry",
+      "names": [
+        "sxw"
+      ],
+      "desc": "()Ljava/util/UUID;"
+    },
+    "catalog.entry.kind": {
+      "class": "catalog.entry",
+      "names": [
+        "oUy"
+      ],
+      "desc": "()Lcom/bitwig/flt/packaging/core/FaI;"
+    },
+    "catalog.entry.name": {
+      "class": "catalog.entry",
+      "names": [
+        "PDZ"
+      ],
+      "desc": "()Ljava/lang/String;"
+    },
+    "catalog.entryOf": {
+      "class": "catalog",
+      "names": [
+        "PDZ"
+      ],
+      "desc": "(Ljava/util/UUID;)Lcom/bitwig/flt/packaging/core/HCJ;"
+    },
+    "chain.base.id": {
+      "class": "chain.base",
+      "names": [
+        "i"
+      ],
+      "desc": "()Ljava/util/UUID;"
+    },
+    "chain.devices": {
+      "class": "chain",
+      "names": [
+        "LQO"
+      ],
+      "desc": "()Lcom/bitwig/flt/document/core/master/device/IXS;"
+    },
+    "channel.mixer.mute": {
+      "class": "channel.mixer",
+      "names": [
+        "KvU"
+      ],
+      "desc": "()LQ3H;"
+    },
+    "channel.mixer.pan": {
+      "class": "channel.mixer",
+      "names": [
+        "t3"
+      ],
+      "desc": "()LVei;"
+    },
+    "channel.mixer.setSolo": {
+      "class": "channel.mixer",
+      "names": [
+        "PDZ"
+      ],
+      "desc": "(Z)V"
+    },
+    "channel.mixer.solo": {
+      "class": "channel.mixer",
+      "names": [
+        "BEU"
+      ],
+      "desc": "()Z"
+    },
+    "channel.mixer.volume": {
+      "class": "channel.mixer",
+      "names": [
+        "cyM"
+      ],
+      "desc": "()LvTG;"
+    },
+    "clip.audio.content": {
+      "class": "clip.audio",
+      "names": [
+        "PKS"
+      ],
+      "desc": "()Lmhh;"
+    },
+    "clip.audio.fadeInLength": {
+      "class": "clip.audio",
+      "names": [
+        "dO_"
+      ],
+      "desc": "()D"
+    },
+    "clip.audio.fadeInLevel": {
+      "class": "clip.audio",
+      "names": [
+        "KvU"
+      ],
+      "desc": "()D"
+    },
+    "clip.audio.fadeInShape": {
+      "class": "clip.audio",
+      "names": [
+        "t3"
+      ],
+      "desc": "()LTRn;"
+    },
+    "clip.audio.fadeOutLength": {
+      "class": "clip.audio",
+      "names": [
+        "cyM"
+      ],
+      "desc": "()D"
+    },
+    "clip.audio.fadeOutLevel": {
+      "class": "clip.audio",
+      "names": [
+        "byo"
+      ],
+      "desc": "()D"
+    },
+    "clip.audio.fadeOutShape": {
+      "class": "clip.audio",
+      "names": [
+        "bF_"
+      ],
+      "desc": "()LTRn;"
+    },
+    "clip.audio.setFadeInLength": {
+      "class": "clip.audio",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(D)V"
+    },
+    "clip.audio.setFadeInLevel": {
+      "class": "clip.audio",
+      "names": [
+        "oUy"
+      ],
+      "desc": "(D)V"
+    },
+    "clip.audio.setFadeInShape": {
+      "class": "clip.audio",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(LTRn;)V"
+    },
+    "clip.audio.setFadeOutLength": {
+      "class": "clip.audio",
+      "names": [
+        "PDZ"
+      ],
+      "desc": "(D)V"
+    },
+    "clip.audio.setFadeOutLevel": {
+      "class": "clip.audio",
+      "names": [
+        "upb"
+      ],
+      "desc": "(D)V"
+    },
+    "clip.audio.setFadeOutShape": {
+      "class": "clip.audio",
+      "names": [
+        "PDZ"
+      ],
+      "desc": "(LTRn;)V"
+    },
+    "clip.event.arrangeLength": {
+      "class": "clip.event",
+      "names": [
+        "VEQ"
+      ],
+      "desc": "()D"
+    },
+    "clip.event.makeUnique": {
+      "class": "clip.event",
+      "names": [
+        "IIy"
+      ],
+      "desc": "()V"
+    },
+    "clip.event.pattern": {
+      "class": "clip.event",
+      "names": [
+        "XUJ"
+      ],
+      "desc": "()Lpse;"
+    },
+    "clip.event.reverse": {
+      "class": "clip.event",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(LKc3;)V"
+    },
+    "clip.followAction.wireName": {
+      "class": "clip.followAction",
+      "names": [
+        "PDZ"
+      ],
+      "desc": "()Ljava/lang/String;"
+    },
+    "clip.launch.nextAction": {
+      "class": "clip.launch",
+      "names": [
+        "sfz"
+      ],
+      "desc": "()LbR;"
+    },
+    "clip.launch.nextActionDelayBeats": {
+      "class": "clip.launch",
+      "names": [
+        "WQ"
+      ],
+      "desc": "()D"
+    },
+    "clip.launch.nextActionEnabled": {
+      "class": "clip.launch",
+      "names": [
+        "gHF"
+      ],
+      "desc": "()Z"
+    },
+    "clip.launch.nextActionLinkToLoop": {
+      "class": "clip.launch",
+      "names": [
+        "vtI"
+      ],
+      "desc": "()Z"
+    },
+    "clip.launch.nextActionLoopCount": {
+      "class": "clip.launch",
+      "names": [
+        "PLt"
+      ],
+      "desc": "()I"
+    },
+    "clip.launch.seed": {
+      "class": "clip.launch",
+      "names": [
+        "oWP"
+      ],
+      "desc": "()I"
+    },
+    "clip.launch.setNextAction": {
+      "class": "clip.launch",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(LbR;)V"
+    },
+    "clip.launch.setNextActionDelayBeats": {
+      "class": "clip.launch",
+      "names": [
+        "sPF"
+      ],
+      "desc": "(D)V"
+    },
+    "clip.launch.setNextActionEnabled": {
+      "class": "clip.launch",
+      "names": [
+        "DDn"
+      ],
+      "desc": "(Z)V"
+    },
+    "clip.launch.setNextActionLinkToLoop": {
+      "class": "clip.launch",
+      "names": [
+        "Riv"
+      ],
+      "desc": "(Z)V"
+    },
+    "clip.launch.setNextActionLoopCount": {
+      "class": "clip.launch",
+      "names": [
+        "VWV"
+      ],
+      "desc": "(I)V"
+    },
+    "clip.launch.setSeed": {
+      "class": "clip.launch",
+      "names": [
+        "Cwy"
+      ],
+      "desc": "(I)V"
+    },
+    "clip.lengthRange": {
+      "class": "clip",
+      "names": [
+        "J3n"
+      ],
+      "desc": "()LHc;"
+    },
+    "clip.loopSettings.enabled": {
+      "class": "clip.loopSettings",
+      "names": [
+        "BEU"
+      ],
+      "desc": "()Lcom/bitwig/ramona/core/jQN;"
+    },
+    "clip.loopSettings.range": {
+      "class": "clip.loopSettings",
+      "names": [
+        "z31"
+      ],
+      "desc": "()LHc;"
+    },
+    "clip.name": {
+      "class": "clip",
+      "names": [
+        "dK_"
+      ],
+      "desc": "()Ljava/lang/String;"
+    },
+    "clip.pattern.users": {
+      "class": "clip.pattern",
+      "names": [
+        "oUy"
+      ],
+      "desc": "()Lwgp;"
+    },
+    "clip.patternUsers.count": {
+      "class": "clip.patternUsers",
+      "names": [
+        "sxw"
+      ],
+      "desc": "()I"
+    },
+    "clip.playRange.start": {
+      "class": "clip.playRange",
+      "names": [
+        "VWV"
+      ],
+      "desc": "()LwPh;"
+    },
+    "clip.playRange.stop": {
+      "class": "clip.playRange",
+      "names": [
+        "hz_"
+      ],
+      "desc": "()LSoL;"
+    },
+    "clip.rename": {
+      "class": "clip",
+      "names": [
+        "g_"
+      ],
+      "desc": "(Ljava/lang/String;)V"
+    },
+    "clip.slot": {
+      "class": "clip",
+      "names": [
+        "i"
+      ],
+      "desc": "()LklI;"
+    },
+    "clip.timed.timing": {
+      "class": "clip.timed",
+      "names": [
+        "tUk"
+      ],
+      "desc": "()LTbJ;"
+    },
+    "device.atomic.contents": {
+      "class": "device.atomic",
+      "names": [
+        "fKj"
+      ],
+      "desc": "()Lcom/bitwig/flt/document/core/master/device/VyR;"
+    },
+    "device.base.ancestor": {
+      "class": "device.base",
+      "names": [
+        "FUU"
+      ],
+      "desc": "(Ljava/lang/Class;)Ljava/lang/Object;"
+    },
+    "device.base.document": {
+      "class": "device.base",
+      "names": [
+        "bu2"
+      ],
+      "desc": "()Lcom/bitwig/flt/document/core/iface/esF;"
+    },
+    "device.base.enabled": {
+      "class": "device.base",
+      "names": [
+        "Vll"
+      ],
+      "desc": "()LpKK;"
+    },
+    "device.base.name": {
+      "class": "device.base",
+      "names": [
+        "KBl"
+      ],
+      "desc": "()Lcom/bitwig/ramona/core/vWa;"
+    },
+    "device.base.parameter": {
+      "class": "device.base",
+      "names": [
+        "PDZ"
+      ],
+      "desc": "(Ljava/lang/String;)LopH;"
+    },
+    "device.base.parameterIds": {
+      "class": "device.base",
+      "names": [
+        "OsS"
+      ],
+      "desc": "()[Ljava/lang/String;"
+    },
+    "device.base.presetName": {
+      "class": "device.base",
+      "names": [
+        "E1x"
+      ],
+      "desc": "()Lcom/bitwig/ramona/core/vWa;"
+    },
+    "device.base.type": {
+      "class": "device.base",
+      "names": [
+        "DjA"
+      ],
+      "desc": "()Lcom/bitwig/ramona/core/evZ;"
+    },
+    "device.chain.devices": {
+      "class": "device.chain",
+      "names": [
+        "Dmn"
+      ],
+      "desc": "()Ljava/util/List;"
+    },
+    "device.chainContainer.addChain": {
+      "class": "device.chainContainer",
+      "names": [
+        "o1j"
+      ],
+      "desc": "()V"
+    },
+    "device.chainSelector.parameter": {
+      "class": "device.chainSelector",
+      "names": [
+        "cyM"
+      ],
+      "desc": "()LyC;"
+    },
+    "device.componentList.delete": {
+      "class": "device.componentList",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(Ljava/util/List;)V"
+    },
+    "device.contentsList.find": {
+      "class": "device.contentsList",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(Ljava/lang/String;)Lcom/bitwig/flt/document/core/iface/hWq;"
+    },
+    "device.drumChains.padByKey": {
+      "class": "device.drumChains",
+      "names": [
+        "hHo"
+      ],
+      "desc": "(I)LKzZ;"
+    },
+    "device.element.lock": {
+      "class": "device.element",
+      "names": [
+        "cn_"
+      ],
+      "desc": "()Lcom/bitwig/ramona/core/fIB;"
+    },
+    "device.grid": {
+      "class": "device",
+      "names": [
+        "sYS"
+      ],
+      "desc": "()Lcom/bitwig/flt/document/core/master/device/mcM;"
+    },
+    "device.hosted.pluginState": {
+      "class": "device.hosted",
+      "names": [
+        "gou"
+      ],
+      "desc": "()LAJP;"
+    },
+    "device.innerChains": {
+      "class": "device",
+      "names": [
+        "Vt1"
+      ],
+      "desc": "()Lcom/bitwig/flt/document/core/master/device/jj;"
+    },
+    "device.layeredChains.chains": {
+      "class": "device.layeredChains",
+      "names": [
+        "gou"
+      ],
+      "desc": "()Ljava/util/List;"
+    },
+    "device.licensed": {
+      "class": "device",
+      "names": [
+        "kl"
+      ],
+      "desc": "()Z"
+    },
+    "device.list.insert": {
+      "class": "device.list",
+      "names": [
+        "PDZ"
+      ],
+      "desc": "(Lcom/bitwig/flt/document/core/master/device/TKh;IZLcom/bitwig/base/async/jQN;)V"
+    },
+    "device.list.items": {
+      "class": "device.list",
+      "names": [
+        "gs"
+      ],
+      "desc": "()Ljava/util/List;"
+    },
+    "device.listBase.pendingSize": {
+      "class": "device.listBase",
+      "names": [
+        "aLZ"
+      ],
+      "desc": "()I"
+    },
+    "device.modulators": {
+      "class": "device",
+      "names": [
+        "lFv"
+      ],
+      "desc": "()Lcom/bitwig/flt/document/core/master/device/zER;"
+    },
+    "device.named.customName": {
+      "class": "device.named",
+      "names": [
+        "zId"
+      ],
+      "desc": "()Ljava/lang/String;"
+    },
+    "device.named.name": {
+      "class": "device.named",
+      "names": [
+        "TYk"
+      ],
+      "desc": "()Ljava/lang/String;"
+    },
+    "device.named.setCustomName": {
+      "class": "device.named",
+      "names": [
+        "cAX"
+      ],
+      "desc": "(Ljava/lang/String;)V"
+    },
+    "device.ownedComponent.owner": {
+      "class": "device.ownedComponent",
+      "names": [
+        "HS2"
+      ],
+      "desc": "()Lcom/bitwig/flt/document/core/master/device/QOD;"
+    },
+    "device.padSlot.chain": {
+      "class": "device.padSlot",
+      "names": [
+        "KoX"
+      ],
+      "desc": "()Lcom/bitwig/flt/document/core/master/device/JwB;"
+    },
+    "device.padSlot.createEmptyChain": {
+      "class": "device.padSlot",
+      "names": [
+        "QOQ"
+      ],
+      "desc": "()V"
+    },
+    "device.presetDocument": {
+      "class": "device",
+      "names": [
+        "uLg"
+      ],
+      "desc": "()LCoF;"
+    },
+    "device.remoteHost": {
+      "class": "device",
+      "names": [
+        "LmB"
+      ],
+      "desc": "()Lcom/bitwig/flt/document/core/master/device/iWo;"
+    },
+    "device.selection.device": {
+      "class": "device.selection",
+      "names": [
+        "sxw"
+      ],
+      "desc": "()LPdY;"
+    },
+    "device.selection.select": {
+      "class": "device.selection",
+      "names": [
+        "cyM"
+      ],
+      "desc": "(Lcom/bitwig/ramona/core/hYU;)V"
+    },
+    "device.tree.chains": {
+      "class": "device.tree",
+      "names": [
+        "PL"
+      ],
+      "desc": "()Ljava/util/List;"
+    },
+    "device.voicing": {
+      "class": "device",
+      "names": [
+        "VEQ"
+      ],
+      "desc": "()LKax;"
+    },
+    "document.allInputs": {
+      "class": "document",
+      "names": [
+        "Szc"
+      ],
+      "desc": "()LtET;"
+    },
+    "document.begin": {
+      "class": "document",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(Ljava/lang/String;Z)V"
+    },
+    "document.channel.index": {
+      "class": "document.channel",
+      "names": [
+        "yzu"
+      ],
+      "desc": "()Lcom/bitwig/ramona/core/Gvk;"
+    },
+    "document.channel.mixer": {
+      "class": "document.channel",
+      "names": [
+        "gou"
+      ],
+      "desc": "()LJTD;"
+    },
+    "document.channel.name": {
+      "class": "document.channel",
+      "names": [
+        "VhU"
+      ],
+      "desc": "()Lcom/bitwig/ramona/core/vWa;"
+    },
+    "document.channel.parent": {
+      "class": "document.channel",
+      "names": [
+        "Qlb"
+      ],
+      "desc": "()Lcom/bitwig/flt/document/core/iface/LI;"
+    },
+    "document.channel.uuid": {
+      "class": "document.channel",
+      "names": [
+        "i"
+      ],
+      "desc": "()Ljava/util/UUID;"
+    },
+    "document.delete": {
+      "class": "document",
+      "names": [
+        "PDZ"
+      ],
+      "desc": "(Ljava/util/Collection;)V"
+    },
+    "document.end": {
+      "class": "document",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(Z)V"
+    },
+    "document.filePath": {
+      "class": "document",
+      "names": [
+        "Vll"
+      ],
+      "desc": "()Ljava/lang/String;"
+    },
+    "document.identified.id": {
+      "class": "document.identified",
+      "names": [
+        "aB_"
+      ],
+      "desc": "()Ljava/lang/String;"
+    },
+    "document.keyboardInput": {
+      "class": "document",
+      "names": [
+        "LRS"
+      ],
+      "desc": "()LJ2x;"
+    },
+    "document.named.rename": {
+      "class": "document.named",
+      "names": [
+        "d_"
+      ],
+      "desc": "(Ljava/lang/String;)V"
+    },
+    "document.onscreenKeyboard": {
+      "class": "document",
+      "names": [
+        "wql"
+      ],
+      "desc": "()Lmqh;"
+    },
+    "document.saving": {
+      "class": "document",
+      "names": [
+        "QlV"
+      ],
+      "desc": "()Z"
+    },
+    "document.undo.active": {
+      "class": "document.undo",
+      "names": [
+        "cAX"
+      ],
+      "desc": "()Z"
+    },
+    "document.undo.executing": {
+      "class": "document.undo",
+      "names": [
+        "nRx"
+      ],
+      "desc": "()Z"
+    },
+    "document.undo.of": {
+      "class": "document.undo",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(Lcom/bitwig/ramona/core/BCN;)LdgS;"
+    },
+    "document.undo.recording": {
+      "class": "document.undo",
+      "names": [
+        "Ac"
+      ],
+      "desc": "()Z"
+    },
+    "event.enduring.length": {
+      "class": "event.enduring",
+      "names": [
+        "xnp"
+      ],
+      "desc": "()D"
+    },
+    "event.enduring.setLength": {
+      "class": "event.enduring",
+      "names": [
+        "KvU"
+      ],
+      "desc": "(D)V"
+    },
+    "event.list.add": {
+      "class": "event.list",
+      "names": [
+        "upb"
+      ],
+      "desc": "(LRxc;)V"
+    },
+    "event.list.events": {
+      "class": "event.list",
+      "names": [
+        "sxw"
+      ],
+      "desc": "()Ljava/util/List;"
+    },
+    "event.timed.copy": {
+      "class": "event.timed",
+      "names": [
+        "rWO"
+      ],
+      "desc": "()LRxc;"
+    },
+    "event.timed.setStart": {
+      "class": "event.timed",
+      "names": [
+        "Nr"
+      ],
+      "desc": "(D)V"
+    },
+    "event.timed.start": {
+      "class": "event.timed",
+      "names": [
+        "rTt"
+      ],
+      "desc": "()D"
+    },
+    "grid.footprint.height": {
+      "class": "grid.footprint",
+      "names": [
+        "bIn"
+      ],
+      "desc": "()I"
+    },
+    "grid.footprint.width": {
+      "class": "grid.footprint",
+      "names": [
+        "gs"
+      ],
+      "desc": "()I"
+    },
+    "grid.input.key": {
+      "class": "grid.input",
+      "names": [
+        "aB_"
+      ],
+      "desc": "()Ljava/lang/String;"
+    },
+    "grid.input.source": {
+      "class": "grid.input",
+      "names": [
+        "oFb"
+      ],
+      "desc": "()Lcom/bitwig/flt/document/core/master/device/Z3H;"
+    },
+    "grid.inputBase.connect": {
+      "class": "grid.inputBase",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(LWua;)V"
+    },
+    "grid.inputBase.name": {
+      "class": "grid.inputBase",
+      "names": [
+        "sxw"
+      ],
+      "desc": "()Ljava/lang/String;"
+    },
+    "grid.insertion.convert": {
+      "class": "grid.insertion",
+      "names": [
+        "PDZ"
+      ],
+      "desc": "(Ljava/lang/Object;Lcom/bitwig/flt/document/core/master/iXv;)Lcom/bitwig/flt/document/core/master/device/Uek;"
+    },
+    "grid.insertion.convertAlternate": {
+      "class": "grid.insertion",
+      "names": [
+        "upb"
+      ],
+      "desc": "(Ljava/lang/Object;Lcom/bitwig/flt/document/core/master/iXv;)Lcom/bitwig/flt/document/core/master/device/Uek;"
+    },
+    "grid.insertion.convertAlternateBridge": {
+      "class": "grid.insertion",
+      "names": [
+        "oUy"
+      ],
+      "desc": "(Ljava/lang/Object;Lcom/bitwig/flt/document/core/master/iXv;)Ljava/lang/Object;"
+    },
+    "grid.insertion.convertBridge": {
+      "class": "grid.insertion",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(Ljava/lang/Object;Lcom/bitwig/flt/document/core/master/iXv;)Ljava/lang/Object;"
+    },
+    "grid.insertion.deliver": {
+      "class": "grid.insertion",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(Lcom/bitwig/flt/document/core/master/NZF;Lcom/bitwig/base/async/xF;)V"
+    },
+    "grid.loadResult.modules": {
+      "class": "grid.loadResult",
+      "names": [
+        "upb"
+      ],
+      "desc": "()Ljava/util/List;"
+    },
+    "grid.module.children": {
+      "class": "grid.module",
+      "names": [
+        "wql"
+      ],
+      "desc": "()Ljava/util/stream/Stream;"
+    },
+    "grid.module.descriptor": {
+      "class": "grid.module",
+      "names": [
+        "ZsA"
+      ],
+      "desc": "()Lcom/bitwig/flt/device/xF;"
+    },
+    "grid.module.graph": {
+      "class": "grid.module",
+      "names": [
+        "NbB"
+      ],
+      "desc": "()Lcom/bitwig/flt/document/core/master/device/mcM;"
+    },
+    "grid.module.id": {
+      "class": "grid.module",
+      "names": [
+        "i"
+      ],
+      "desc": "()Ljava/util/UUID;"
+    },
+    "grid.module.inputs": {
+      "class": "grid.module",
+      "names": [
+        "akW"
+      ],
+      "desc": "()Ljava/util/stream/Stream;"
+    },
+    "grid.module.key": {
+      "class": "grid.module",
+      "names": [
+        "aB_"
+      ],
+      "desc": "()Ljava/lang/String;"
+    },
+    "grid.module.outputs": {
+      "class": "grid.module",
+      "names": [
+        "TWe"
+      ],
+      "desc": "()Ljava/util/stream/Stream;"
+    },
+    "grid.module.x": {
+      "class": "grid.module",
+      "names": [
+        "upb"
+      ],
+      "desc": "()I"
+    },
+    "grid.module.y": {
+      "class": "grid.module",
+      "names": [
+        "cyM"
+      ],
+      "desc": "()I"
+    },
+    "grid.moduleDescriptor.typeId": {
+      "class": "grid.moduleDescriptor",
+      "names": [
+        "oUy"
+      ],
+      "desc": "()Ljava/util/UUID;"
+    },
+    "grid.output.key": {
+      "class": "grid.output",
+      "names": [
+        "aB_"
+      ],
+      "desc": "()Ljava/lang/String;"
+    },
+    "grid.outputBase.name": {
+      "class": "grid.outputBase",
+      "names": [
+        "E1x"
+      ],
+      "desc": "()Ljava/lang/String;"
+    },
+    "grid.patchGraph.modules": {
+      "class": "grid.patchGraph",
+      "names": [
+        "ck_"
+      ],
+      "desc": "()Ljava/util/stream/Stream;"
+    },
+    "grid.patchGraph.move": {
+      "class": "grid.patchGraph",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(Lcom/bitwig/flt/document/core/master/device/Uek;Ljava/util/Collection;IIZLcom/bitwig/base/async/xF;)V"
+    },
+    "grid.patchGraph.place": {
+      "class": "grid.patchGraph",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(Ljava/util/Collection;IIZLcom/bitwig/base/async/xF;)V"
+    },
+    "grid.patchGraph.replace": {
+      "class": "grid.patchGraph",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(Lcom/bitwig/flt/document/core/master/device/Uek;Lcom/bitwig/flt/document/core/master/device/Uek;ZLcom/bitwig/base/async/xF;)V"
+    },
+    "insertion.devicesPayload.of": {
+      "class": "insertion.devicesPayload",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(Ljava/util/List;)Lcom/bitwig/flt/document/core/iface/clipboard/device/jkG;"
+    },
+    "insertion.modifiers.with": {
+      "class": "insertion.modifiers",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(Lzqh;Z)LKfO;"
+    },
+    "insertion.point.insert": {
+      "class": "insertion.point",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(LJ1X;LKfO;Lcom/bitwig/base/async/jQN;)Z"
+    },
+    "insertion.point.insertFile": {
+      "class": "insertion.point",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(Ljava/io/File;LKfO;Lcom/bitwig/base/async/jQN;)Z"
+    },
+    "launcher.arrangerCopy.clips": {
+      "class": "launcher.arrangerCopy",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(Ljava/util/List;LLKG;Lcom/bitwig/flt/document/core/master/ZCd;LwPZ;IZZLKc3;Lcom/bitwig/base/async/xF;)V"
+    },
+    "launcher.arrangerCopy.range": {
+      "class": "launcher.arrangerCopy",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(Lcom/bitwig/flt/document/core/master/nB3;LwPZ;ILjava/util/List;LwPZ;DDLcom/bitwig/flt/document/core/master/ZCd;ZLKc3;Lcom/bitwig/base/async/xF;Lcom/bitwig/flt/document/core/master/JBn;)V"
+    },
+    "launcher.emptySlot.createClip": {
+      "class": "launcher.emptySlot",
+      "names": [
+        "beK"
+      ],
+      "desc": "()V"
+    },
+    "launcher.laneSlot.lane": {
+      "class": "launcher.laneSlot",
+      "names": [
+        "VhU"
+      ],
+      "desc": "()LwPZ;"
+    },
+    "launcher.trackSlot.track": {
+      "class": "launcher.trackSlot",
+      "names": [
+        "KBl"
+      ],
+      "desc": "()Lcom/bitwig/flt/document/core/iface/y1s;"
+    },
+    "media.file.open": {
+      "class": "media.file",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(Lcom/bitwig/base/io/IBR;)Lcom/bitwig/flt/document/core/master/ZTR;"
+    },
+    "midi.parameter.channel": {
+      "class": "midi.parameter",
+      "names": [
+        "t3"
+      ],
+      "desc": "()I"
+    },
+    "midi.parameter.number": {
+      "class": "midi.parameter",
+      "names": [
+        "zId"
+      ],
+      "desc": "()I"
+    },
+    "midi.parameter.type": {
+      "class": "midi.parameter",
+      "names": [
+        "Qm2"
+      ],
+      "desc": "()LVIN;"
+    },
+    "midi.parameters.find": {
+      "class": "midi.parameters",
+      "names": [
+        "PDZ"
+      ],
+      "desc": "(ILVIN;I)Lgln;"
+    },
+    "midi.parameters.list": {
+      "class": "midi.parameters",
+      "names": [
+        "gou"
+      ],
+      "desc": "()Ljava/util/List;"
+    },
+    "midi.parameters.obtain": {
+      "class": "midi.parameters",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(ILVIN;I)Lgln;"
+    },
+    "mixer.channel.pan": {
+      "class": "mixer.channel",
+      "names": [
+        "xnp"
+      ],
+      "desc": "()LZQp;"
+    },
+    "mixer.channel.volume": {
+      "class": "mixer.channel",
+      "names": [
+        "xbu"
+      ],
+      "desc": "()Lq;"
+    },
+    "mixer.send.level": {
+      "class": "mixer.send",
+      "names": [
+        "Fa"
+      ],
+      "desc": "()LHPF;"
+    },
+    "model.booleanProperty.get": {
+      "class": "model.booleanProperty",
+      "names": [
+        "getBoolValue"
+      ],
+      "desc": "()Z"
+    },
+    "model.context.currentThread": {
+      "class": "model.context",
+      "names": [
+        "TYk"
+      ],
+      "desc": "()Lcom/bitwig/ramona/core/voa;"
+    },
+    "model.context.disposed": {
+      "class": "model.context",
+      "names": [
+        "Jib"
+      ],
+      "desc": "()Z"
+    },
+    "model.context.initialized": {
+      "class": "model.context",
+      "names": [
+        "Cwy"
+      ],
+      "desc": "()Z"
+    },
+    "model.context.isContextThread": {
+      "class": "model.context",
+      "names": [
+        "isEventDispatchThread"
+      ],
+      "desc": "()Z"
+    },
+    "model.context.root": {
+      "class": "model.context",
+      "names": [
+        "upb"
+      ],
+      "desc": "()Lcom/bitwig/ramona/core/hjh;"
+    },
+    "model.defaultContext.thread": {
+      "class": "model.defaultContext",
+      "names": [
+        "yzu"
+      ],
+      "desc": "()Lcom/bitwig/ramona/core/voa;"
+    },
+    "model.element.project": {
+      "class": "model.element",
+      "names": [
+        "cf_"
+      ],
+      "desc": "()Lcom/bitwig/flt/document/core/master/nB3;"
+    },
+    "model.element.skipped": {
+      "class": "model.element",
+      "names": [
+        "kyO"
+      ],
+      "desc": "()Z"
+    },
+    "model.enumValue.id": {
+      "class": "model.enumValue",
+      "names": [
+        "PDZ"
+      ],
+      "desc": "()Ljava/lang/String;"
+    },
+    "model.executor.isModelThread": {
+      "class": "model.executor",
+      "names": [
+        "isEventDispatchThread"
+      ],
+      "desc": "()Z"
+    },
+    "model.floatProperty.get": {
+      "class": "model.floatProperty",
+      "names": [
+        "getDoubleValue"
+      ],
+      "desc": "()D"
+    },
+    "model.floatProperty.set": {
+      "class": "model.floatProperty",
+      "names": [
+        "setDoubleValue"
+      ],
+      "desc": "(D)V"
+    },
+    "model.integerValue.get": {
+      "class": "model.integerValue",
+      "names": [
+        "getIntegerValue"
+      ],
+      "desc": "()I"
+    },
+    "model.integerValue.set": {
+      "class": "model.integerValue",
+      "names": [
+        "setIntegerValue"
+      ],
+      "desc": "(I)V"
+    },
+    "model.labelled.id": {
+      "class": "model.labelled",
+      "names": [
+        "aB_"
+      ],
+      "desc": "()Ljava/lang/String;"
+    },
+    "model.labelled.label": {
+      "class": "model.labelled",
+      "names": [
+        "cyM"
+      ],
+      "desc": "()Ljava/lang/String;"
+    },
+    "model.lock.owner": {
+      "class": "model.lock",
+      "names": [
+        "FUU"
+      ],
+      "desc": "()Lcom/bitwig/ramona/core/voa;"
+    },
+    "model.node.deleted": {
+      "class": "model.node",
+      "names": [
+        "O_"
+      ],
+      "desc": "()Z"
+    },
+    "model.node.parent": {
+      "class": "model.node",
+      "names": [
+        "N_"
+      ],
+      "desc": "()Lcom/bitwig/ramona/core/hjh;"
+    },
+    "model.node.path": {
+      "class": "model.node",
+      "names": [
+        "iHJ"
+      ],
+      "desc": "()Ljava/lang/String;"
+    },
+    "model.object.ancestor": {
+      "class": "model.object",
+      "names": [
+        "FUU"
+      ],
+      "desc": "(Ljava/lang/Class;)Ljava/lang/Object;"
+    },
+    "model.object.context": {
+      "class": "model.object",
+      "names": [
+        "hUC"
+      ],
+      "desc": "()Lcom/bitwig/ramona/core/znd;"
+    },
+    "model.object.executor": {
+      "class": "model.object",
+      "names": [
+        "R_"
+      ],
+      "desc": "()LQEV;"
+    },
+    "model.object.nearest": {
+      "class": "model.object",
+      "names": [
+        "t3"
+      ],
+      "desc": "(Ljava/lang/Class;)Ljava/lang/Object;"
+    },
+    "model.property.get": {
+      "class": "model.property",
+      "names": [
+        "getValue"
+      ],
+      "desc": "()Ljava/lang/Object;"
+    },
+    "model.property.isSettable": {
+      "class": "model.property",
+      "names": [
+        "isSettable"
+      ],
+      "desc": "()Z"
+    },
+    "model.propertyBase.set": {
+      "class": "model.propertyBase",
+      "names": [
+        "setValue"
+      ],
+      "desc": "(Ljava/lang/Object;)V"
+    },
+    "model.thread.context": {
+      "class": "model.thread",
+      "names": [
+        "upb"
+      ],
+      "desc": "()Lcom/bitwig/ramona/core/znd;"
+    },
+    "model.tree.descendants": {
+      "class": "model.tree",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(Lcom/bitwig/ramona/core/hjh;Ljava/lang/Class;Ljava/lang/String;)Ljava/util/stream/Stream;"
+    },
+    "modulation.mappingBase.amount": {
+      "class": "modulation.mappingBase",
+      "names": [
+        "VWV"
+      ],
+      "desc": "()D"
+    },
+    "modulation.mappingBase.enabled": {
+      "class": "modulation.mappingBase",
+      "names": [
+        "BEU"
+      ],
+      "desc": "()Z"
+    },
+    "modulation.mappingBase.polyphonic": {
+      "class": "modulation.mappingBase",
+      "names": [
+        "Rik"
+      ],
+      "desc": "()Z"
+    },
+    "modulation.mappingBase.scaled": {
+      "class": "modulation.mappingBase",
+      "names": [
+        "byo"
+      ],
+      "desc": "()Z"
+    },
+    "modulation.mappingBase.setEnabled": {
+      "class": "modulation.mappingBase",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(Z)V"
+    },
+    "modulation.mappingBase.setTransfer": {
+      "class": "modulation.mappingBase",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(Ljyu;)V"
+    },
+    "modulation.mappingBase.target": {
+      "class": "modulation.mappingBase",
+      "names": [
+        "tUk"
+      ],
+      "desc": "()Lcom/bitwig/flt/document/core/master/iK;"
+    },
+    "modulation.mappingBase.transfer": {
+      "class": "modulation.mappingBase",
+      "names": [
+        "RvK"
+      ],
+      "desc": "()Ljyu;"
+    },
+    "modulation.source.accepts": {
+      "class": "modulation.source",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(LopH;)Z"
+    },
+    "modulation.sourceBase.map": {
+      "class": "modulation.sourceBase",
+      "names": [
+        "PDZ"
+      ],
+      "desc": "(LHXB;DZLjyu;Lcom/bitwig/flt/document/core/master/device/yXs;)V"
+    },
+    "modulation.sourceBase.mappings": {
+      "class": "modulation.sourceBase",
+      "names": [
+        "HYB"
+      ],
+      "desc": "()Ljava/util/List;"
+    },
+    "modulation.sourceBase.unmap": {
+      "class": "modulation.sourceBase",
+      "names": [
+        "oUy"
+      ],
+      "desc": "(LHXB;)V"
+    },
+    "modulator.collection.count": {
+      "class": "modulator.collection",
+      "names": [
+        "KvU"
+      ],
+      "desc": "()I"
+    },
+    "modulator.collection.get": {
+      "class": "modulator.collection",
+      "names": [
+        "t3"
+      ],
+      "desc": "(I)Lcom/bitwig/flt/document/core/master/device/C3i;"
+    },
+    "modulator.collection.insertionPoint": {
+      "class": "modulator.collection",
+      "names": [
+        "PDZ"
+      ],
+      "desc": "(IILPAi;)Lcom/bitwig/flt/document/core/iface/clipboard/modulator/ModulatorGridInsertionPoint;"
+    },
+    "modulator.content.children": {
+      "class": "modulator.content",
+      "names": [
+        "Riv"
+      ],
+      "desc": "()Ljava/util/List;"
+    },
+    "modulator.content.owner": {
+      "class": "modulator.content",
+      "names": [
+        "z31"
+      ],
+      "desc": "()Lcom/bitwig/flt/document/core/master/device/C3i;"
+    },
+    "modulator.content.typeId": {
+      "class": "modulator.content",
+      "names": [
+        "cyM"
+      ],
+      "desc": "()Ljava/util/UUID;"
+    },
+    "modulator.contents": {
+      "class": "modulator",
+      "names": [
+        "voz"
+      ],
+      "desc": "()Lcom/bitwig/flt/document/core/master/device/PLc;"
+    },
+    "modulator.customName": {
+      "class": "modulator",
+      "names": [
+        "zId"
+      ],
+      "desc": "()Ljava/lang/String;"
+    },
+    "modulator.height": {
+      "class": "modulator",
+      "names": [
+        "bIn"
+      ],
+      "desc": "()I"
+    },
+    "modulator.id": {
+      "class": "modulator",
+      "names": [
+        "i"
+      ],
+      "desc": "()Ljava/util/UUID;"
+    },
+    "modulator.name": {
+      "class": "modulator",
+      "names": [
+        "TYk"
+      ],
+      "desc": "()Ljava/lang/String;"
+    },
+    "modulator.owner": {
+      "class": "modulator",
+      "names": [
+        "akW"
+      ],
+      "desc": "()Lcom/bitwig/flt/document/core/master/device/zER;"
+    },
+    "modulator.x": {
+      "class": "modulator",
+      "names": [
+        "upb"
+      ],
+      "desc": "()I"
+    },
+    "modulator.y": {
+      "class": "modulator",
+      "names": [
+        "cyM"
+      ],
+      "desc": "()I"
+    },
+    "note.chance": {
+      "class": "note",
+      "names": [
+        "idn"
+      ],
+      "desc": "()D"
+    },
+    "note.chanceEnabled": {
+      "class": "note",
+      "names": [
+        "TYk"
+      ],
+      "desc": "()Z"
+    },
+    "note.clip.add": {
+      "class": "note.clip",
+      "names": [
+        "PDZ"
+      ],
+      "desc": "(Ld2F;IILKc3;)V"
+    },
+    "note.clip.tempo": {
+      "class": "note.clip",
+      "names": [
+        "Skw"
+      ],
+      "desc": "()D"
+    },
+    "note.clipContent.notes": {
+      "class": "note.clipContent",
+      "names": [
+        "bli"
+      ],
+      "desc": "()LpuI;"
+    },
+    "note.clipContent.setExpression": {
+      "class": "note.clipContent",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(LHR;Ln1;DDLUBz;)V"
+    },
+    "note.create": {
+      "class": "note",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(DDD)Ld2F;"
+    },
+    "note.event.velocity": {
+      "class": "note.event",
+      "names": [
+        "cyM"
+      ],
+      "desc": "()D"
+    },
+    "note.expressionCurve.points": {
+      "class": "note.expressionCurve",
+      "names": [
+        "sxw"
+      ],
+      "desc": "()Ljava/util/List;"
+    },
+    "note.expressionEdits.ensurePoint": {
+      "class": "note.expressionEdits",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(LHR;Ln1;LUBz;)V"
+    },
+    "note.expressionPoint.setValue": {
+      "class": "note.expressionPoint",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(D)V"
+    },
+    "note.expressionPoint.value": {
+      "class": "note.expressionPoint",
+      "names": [
+        "sxw"
+      ],
+      "desc": "()D"
+    },
+    "note.expressions": {
+      "class": "note",
+      "names": [
+        "o1j"
+      ],
+      "desc": "()LYvQ;"
+    },
+    "note.expressions.lane": {
+      "class": "note.expressions",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(Ln1;Z)Lqpg;"
+    },
+    "note.keyRow.channel": {
+      "class": "note.keyRow",
+      "names": [
+        "t3"
+      ],
+      "desc": "()I"
+    },
+    "note.keyRow.key": {
+      "class": "note.keyRow",
+      "names": [
+        "VWV"
+      ],
+      "desc": "()I"
+    },
+    "note.muted": {
+      "class": "note",
+      "names": [
+        "c3L"
+      ],
+      "desc": "()Z"
+    },
+    "note.occurrence": {
+      "class": "note",
+      "names": [
+        "KBl"
+      ],
+      "desc": "()LInq;"
+    },
+    "note.occurrenceEnabled": {
+      "class": "note",
+      "names": [
+        "nQn"
+      ],
+      "desc": "()Z"
+    },
+    "note.polyTimeline.rows": {
+      "class": "note.polyTimeline",
+      "names": [
+        "Nr"
+      ],
+      "desc": "()Ljava/util/List;"
+    },
+    "note.recurrence": {
+      "class": "note",
+      "names": [
+        "QOQ"
+      ],
+      "desc": "()I"
+    },
+    "note.recurrenceEnabled": {
+      "class": "note",
+      "names": [
+        "i3E"
+      ],
+      "desc": "()Z"
+    },
+    "note.releaseVelocity": {
+      "class": "note",
+      "names": [
+        "t3"
+      ],
+      "desc": "()D"
+    },
+    "note.repeatCount": {
+      "class": "note",
+      "names": [
+        "oWP"
+      ],
+      "desc": "()I"
+    },
+    "note.repeatCurve": {
+      "class": "note",
+      "names": [
+        "i"
+      ],
+      "desc": "()D"
+    },
+    "note.repeatEnabled": {
+      "class": "note",
+      "names": [
+        "gs"
+      ],
+      "desc": "()Z"
+    },
+    "note.repeatVelocityCurve": {
+      "class": "note",
+      "names": [
+        "Nr"
+      ],
+      "desc": "()D"
+    },
+    "note.repeatVelocityEnd": {
+      "class": "note",
+      "names": [
+        "byo"
+      ],
+      "desc": "()D"
+    },
+    "note.rowEvents.delete": {
+      "class": "note.rowEvents",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(Ljava/util/Collection;)V"
+    },
+    "note.rowOwner.rows": {
+      "class": "note.rowOwner",
+      "names": [
+        "cyM"
+      ],
+      "desc": "()Lvg;"
+    },
+    "note.setChance": {
+      "class": "note",
+      "names": [
+        "VWV"
+      ],
+      "desc": "(D)V"
+    },
+    "note.setChanceEnabled": {
+      "class": "note",
+      "names": [
+        "FUU"
+      ],
+      "desc": "(Z)V"
+    },
+    "note.setMuted": {
+      "class": "note",
+      "names": [
+        "KvU"
+      ],
+      "desc": "(Z)V"
+    },
+    "note.setOccurrence": {
+      "class": "note",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(LInq;)V"
+    },
+    "note.setOccurrenceEnabled": {
+      "class": "note",
+      "names": [
+        "cyM"
+      ],
+      "desc": "(Z)V"
+    },
+    "note.setRecurrence": {
+      "class": "note",
+      "names": [
+        "cAX"
+      ],
+      "desc": "(I)V"
+    },
+    "note.setRecurrenceEnabled": {
+      "class": "note",
+      "names": [
+        "t3"
+      ],
+      "desc": "(Z)V"
+    },
+    "note.setReleaseVelocity": {
+      "class": "note",
+      "names": [
+        "PDZ"
+      ],
+      "desc": "(D)V"
+    },
+    "note.setRepeatCount": {
+      "class": "note",
+      "names": [
+        "Ac"
+      ],
+      "desc": "(I)V"
+    },
+    "note.setRepeatCurve": {
+      "class": "note",
+      "names": [
+        "byo"
+      ],
+      "desc": "(D)V"
+    },
+    "note.setRepeatEnabled": {
+      "class": "note",
+      "names": [
+        "VWV"
+      ],
+      "desc": "(Z)V"
+    },
+    "note.setRepeatVelocityCurve": {
+      "class": "note",
+      "names": [
+        "FUU"
+      ],
+      "desc": "(D)V"
+    },
+    "note.setRepeatVelocityEnd": {
+      "class": "note",
+      "names": [
+        "upb"
+      ],
+      "desc": "(D)V"
+    },
+    "note.setVelocitySpread": {
+      "class": "note",
+      "names": [
+        "oUy"
+      ],
+      "desc": "(D)V"
+    },
+    "note.velocitySpread": {
+      "class": "note",
+      "names": [
+        "VWV"
+      ],
+      "desc": "()D"
+    },
+    "panel.boolean.identifier": {
+      "class": "panel.boolean",
+      "names": [
+        "aB_"
+      ],
+      "desc": "()Ljava/lang/String;"
+    },
+    "panel.boolean.property": {
+      "class": "panel.boolean",
+      "names": [
+        "sxw"
+      ],
+      "desc": "()Lcom/bitwig/ramona/core/jQN;"
+    },
+    "panel.boolean.set": {
+      "class": "panel.boolean",
+      "names": [
+        "PDZ"
+      ],
+      "desc": "(Z)V"
+    },
+    "panel.boolean.value": {
+      "class": "panel.boolean",
+      "names": [
+        "TYk"
+      ],
+      "desc": "()Z"
+    },
+    "panel.string.identifier": {
+      "class": "panel.string",
+      "names": [
+        "aB_"
+      ],
+      "desc": "()Ljava/lang/String;"
+    },
+    "panel.string.property": {
+      "class": "panel.string",
+      "names": [
+        "sxw"
+      ],
+      "desc": "()Lcom/bitwig/ramona/core/vWa;"
+    },
+    "panel.string.set": {
+      "class": "panel.string",
+      "names": [
+        "t3"
+      ],
+      "desc": "(Ljava/lang/String;)V"
+    },
+    "panel.string.value": {
+      "class": "panel.string",
+      "names": [
+        "TYk"
+      ],
+      "desc": "()Ljava/lang/String;"
+    },
+    "parameter.bipolar.linkedPanel": {
+      "class": "parameter.bipolar",
+      "names": [
+        "KBl"
+      ],
+      "desc": "()LWuF;"
+    },
+    "parameter.bipolar.setRaw": {
+      "class": "parameter.bipolar",
+      "names": [
+        "cyM"
+      ],
+      "desc": "(D)V"
+    },
+    "parameter.boolean.guiProperty": {
+      "class": "parameter.boolean",
+      "names": [
+        "nRx"
+      ],
+      "desc": "()Lcom/bitwig/ramona/core/jQN;"
+    },
+    "parameter.boolean.value": {
+      "class": "parameter.boolean",
+      "names": [
+        "t3"
+      ],
+      "desc": "()Z"
+    },
+    "parameter.booleanController.setRaw": {
+      "class": "parameter.booleanController",
+      "names": [
+        "cyM"
+      ],
+      "desc": "(D)V"
+    },
+    "parameter.chainSelector.index": {
+      "class": "parameter.chainSelector",
+      "names": [
+        "beK"
+      ],
+      "desc": "()Lcom/bitwig/ramona/core/Gvk;"
+    },
+    "parameter.controller.display": {
+      "class": "parameter.controller",
+      "names": [
+        "EEN"
+      ],
+      "desc": "()Ljava/lang/String;"
+    },
+    "parameter.controller.licensed": {
+      "class": "parameter.controller",
+      "names": [
+        "neY"
+      ],
+      "desc": "()Z"
+    },
+    "parameter.controller.setRaw": {
+      "class": "parameter.controller",
+      "names": [
+        "cyM"
+      ],
+      "desc": "(D)V"
+    },
+    "parameter.derivedBoolean.setRaw": {
+      "class": "parameter.derivedBoolean",
+      "names": [
+        "cyM"
+      ],
+      "desc": "(D)V"
+    },
+    "parameter.enum.definition": {
+      "class": "parameter.enum",
+      "names": [
+        "zGS"
+      ],
+      "desc": "()LaL;"
+    },
+    "parameter.enum.guiProperty": {
+      "class": "parameter.enum",
+      "names": [
+        "KvU"
+      ],
+      "desc": "()Lcom/bitwig/ramona/core/Gvk;"
+    },
+    "parameter.enum.value": {
+      "class": "parameter.enum",
+      "names": [
+        "cyM"
+      ],
+      "desc": "()I"
+    },
+    "parameter.enumController.setRaw": {
+      "class": "parameter.enumController",
+      "names": [
+        "cyM"
+      ],
+      "desc": "(D)V"
+    },
+    "parameter.enumDefinition.normalizedOf": {
+      "class": "parameter.enumDefinition",
+      "names": [
+        "upb"
+      ],
+      "desc": "(I)D"
+    },
+    "parameter.enumDefinition.options": {
+      "class": "parameter.enumDefinition",
+      "names": [
+        "VWV"
+      ],
+      "desc": "()Ljava/util/List;"
+    },
+    "parameter.enumDefinition.valueAt": {
+      "class": "parameter.enumDefinition",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(D)I"
+    },
+    "parameter.float.definition": {
+      "class": "parameter.float",
+      "names": [
+        "Qm2"
+      ],
+      "desc": "()LaC;"
+    },
+    "parameter.float.guiProperty": {
+      "class": "parameter.float",
+      "names": [
+        "yla"
+      ],
+      "desc": "()Lcom/bitwig/ramona/core/Myd;"
+    },
+    "parameter.float.value": {
+      "class": "parameter.float",
+      "names": [
+        "t3"
+      ],
+      "desc": "()D"
+    },
+    "parameter.floatController.setRaw": {
+      "class": "parameter.floatController",
+      "names": [
+        "cyM"
+      ],
+      "desc": "(D)V"
+    },
+    "parameter.floatDefinition.denormalize": {
+      "class": "parameter.floatDefinition",
+      "names": [
+        "PDZ"
+      ],
+      "desc": "(D)D"
+    },
+    "parameter.floatDefinition.max": {
+      "class": "parameter.floatDefinition",
+      "names": [
+        "cyM"
+      ],
+      "desc": "()D"
+    },
+    "parameter.floatDefinition.min": {
+      "class": "parameter.floatDefinition",
+      "names": [
+        "upb"
+      ],
+      "desc": "()D"
+    },
+    "parameter.floatDefinition.normalize": {
+      "class": "parameter.floatDefinition",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(D)D"
+    },
+    "parameter.identified.id": {
+      "class": "parameter.identified",
+      "names": [
+        "aB_"
+      ],
+      "desc": "()Ljava/lang/String;"
+    },
+    "parameter.identified.name": {
+      "class": "parameter.identified",
+      "names": [
+        "GKD"
+      ],
+      "desc": "()Ljava/lang/String;"
+    },
+    "parameter.identified.shortName": {
+      "class": "parameter.identified",
+      "names": [
+        "stE"
+      ],
+      "desc": "()Ljava/lang/String;"
+    },
+    "parameter.integer.definition": {
+      "class": "parameter.integer",
+      "names": [
+        "Qm2"
+      ],
+      "desc": "()LaT;"
+    },
+    "parameter.integer.guiProperty": {
+      "class": "parameter.integer",
+      "names": [
+        "VWV"
+      ],
+      "desc": "()Lcom/bitwig/ramona/core/Gvk;"
+    },
+    "parameter.integer.value": {
+      "class": "parameter.integer",
+      "names": [
+        "VzQ"
+      ],
+      "desc": "()I"
+    },
+    "parameter.integerController.setRaw": {
+      "class": "parameter.integerController",
+      "names": [
+        "cyM"
+      ],
+      "desc": "(D)V"
+    },
+    "parameter.integerDefinition.max": {
+      "class": "parameter.integerDefinition",
+      "names": [
+        "VWV"
+      ],
+      "desc": "()I"
+    },
+    "parameter.integerDefinition.min": {
+      "class": "parameter.integerDefinition",
+      "names": [
+        "cyM"
+      ],
+      "desc": "()I"
+    },
+    "parameter.integerFormat.prefix": {
+      "class": "parameter.integerFormat",
+      "names": [
+        "byo"
+      ],
+      "desc": "()Ljava/lang/String;"
+    },
+    "parameter.integerFormat.suffix": {
+      "class": "parameter.integerFormat",
+      "names": [
+        "Nr"
+      ],
+      "desc": "()Ljava/lang/String;"
+    },
+    "parameter.modulationRange": {
+      "class": "parameter",
+      "names": [
+        "sdL"
+      ],
+      "desc": "()LbO;"
+    },
+    "parameter.option.label": {
+      "class": "parameter.option",
+      "names": [
+        "FUU"
+      ],
+      "desc": "()Ljava/lang/String;"
+    },
+    "parameter.option.value": {
+      "class": "parameter.option",
+      "names": [
+        "sxw"
+      ],
+      "desc": "()I"
+    },
+    "parameter.range.newPoint": {
+      "class": "parameter.range",
+      "names": [
+        "PDZ"
+      ],
+      "desc": "(DDLo1h;D)LQKv;"
+    },
+    "parameter.range.span": {
+      "class": "parameter.range",
+      "names": [
+        "G3A"
+      ],
+      "desc": "()D"
+    },
+    "parameter.reference.of": {
+      "class": "parameter.reference",
+      "names": [
+        "VWV"
+      ],
+      "desc": "(LHXB;)Lcom/bitwig/flt/document/core/master/iK;"
+    },
+    "parameter.reference.parameter": {
+      "class": "parameter.reference",
+      "names": [
+        "oWP"
+      ],
+      "desc": "()LHXB;"
+    },
+    "parameter.remoteMappable": {
+      "class": "parameter",
+      "names": [
+        "QlV"
+      ],
+      "desc": "()Z"
+    },
+    "parameter.target.name": {
+      "class": "parameter.target",
+      "names": [
+        "EcR"
+      ],
+      "desc": "()Ljava/lang/String;"
+    },
+    "parameter.target.read": {
+      "class": "parameter.target",
+      "names": [
+        "nOX"
+      ],
+      "desc": "()D"
+    },
+    "parameter.target.writable": {
+      "class": "parameter.target",
+      "names": [
+        "neY"
+      ],
+      "desc": "()Z"
+    },
+    "parameter.target.write": {
+      "class": "parameter.target",
+      "names": [
+        "upb"
+      ],
+      "desc": "(D)V"
+    },
+    "parameter.text.format": {
+      "class": "parameter.text",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(LiwW;DLjava/util/EnumSet;)Ljava/lang/String;"
+    },
+    "parameter.text.parse": {
+      "class": "parameter.text",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(Ljava/lang/String;LiwW;)D"
+    },
+    "parameter.timeSignatureDefinition.code": {
+      "class": "parameter.timeSignatureDefinition",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(D)I"
+    },
+    "parameter.timeSignatureDefinition.normalized": {
+      "class": "parameter.timeSignatureDefinition",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(I)D"
+    },
+    "parameter.touched": {
+      "class": "parameter",
+      "names": [
+        "Lt"
+      ],
+      "desc": "()Z"
+    },
+    "parameter.unit.token": {
+      "class": "parameter.unit",
+      "names": [
+        "PDZ"
+      ],
+      "desc": "()Ljava/lang/String;"
+    },
+    "parameter.unitOwner.domain": {
+      "class": "parameter.unitOwner",
+      "names": [
+        "o1j"
+      ],
+      "desc": "()LfH;"
+    },
+    "parameter.unitOwner.unit": {
+      "class": "parameter.unitOwner",
+      "names": [
+        "idn"
+      ],
+      "desc": "()LfJ;"
+    },
+    "plugins.clapReader.plugins": {
+      "class": "plugins.clapReader",
+      "names": [
+        "PDZ"
+      ],
+      "desc": "(Ljava/lang/String;)Ljava/util/List;"
+    },
+    "plugins.entry.file": {
+      "class": "plugins.entry",
+      "names": [
+        "il_"
+      ],
+      "desc": "()Lcom/bitwig/base/io/IBR;"
+    },
+    "plugins.readers.clap": {
+      "class": "plugins.readers",
+      "names": [
+        "oUy"
+      ],
+      "desc": "()Lcom/bitwig/flt/library/metadata/reader/uZU;"
+    },
+    "plugins.readers.vst2": {
+      "class": "plugins.readers",
+      "names": [
+        "sxw"
+      ],
+      "desc": "()Lcom/bitwig/flt/library/metadata/reader/fSU;"
+    },
+    "plugins.readers.vst3": {
+      "class": "plugins.readers",
+      "names": [
+        "PDZ"
+      ],
+      "desc": "()Lcom/bitwig/flt/library/metadata/reader/IBR;"
+    },
+    "plugins.vst2Reader.plugins": {
+      "class": "plugins.vst2Reader",
+      "names": [
+        "PDZ"
+      ],
+      "desc": "(I)Ljava/util/List;"
+    },
+    "plugins.vst3Reader.plugins": {
+      "class": "plugins.vst3Reader",
+      "names": [
+        "PDZ"
+      ],
+      "desc": "(Ljava/lang/String;)Ljava/util/List;"
+    },
+    "prefs.audio.settings": {
+      "class": "prefs.audio",
+      "names": [
+        "VWV"
+      ],
+      "desc": "()Lcom/bitwig/flt/prefs/Zvh;"
+    },
+    "prefs.audioBackend.buses": {
+      "class": "prefs.audioBackend",
+      "names": [
+        "RvK"
+      ],
+      "desc": "()Lcom/bitwig/flt/prefs/BgD;"
+    },
+    "prefs.audioBackend.configuredBuses": {
+      "class": "prefs.audioBackend",
+      "names": [
+        "ix_"
+      ],
+      "desc": "()Z"
+    },
+    "prefs.audioBus.descriptor": {
+      "class": "prefs.audioBus",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(Lcom/bitwig/flt/prefs/rTw;)Lvyr;"
+    },
+    "prefs.audioBus.name": {
+      "class": "prefs.audioBus",
+      "names": [
+        "gou"
+      ],
+      "desc": "()Ljava/lang/String;"
+    },
+    "prefs.audioBus.uuid": {
+      "class": "prefs.audioBus",
+      "names": [
+        "cAX"
+      ],
+      "desc": "()Ljava/util/UUID;"
+    },
+    "prefs.audioBusList.items": {
+      "class": "prefs.audioBusList",
+      "names": [
+        "z31"
+      ],
+      "desc": "()Ljava/util/List;"
+    },
+    "prefs.audioBuses.inputs": {
+      "class": "prefs.audioBuses",
+      "names": [
+        "DDn"
+      ],
+      "desc": "()Lcom/bitwig/flt/prefs/Bxz;"
+    },
+    "prefs.audioSettings.backend": {
+      "class": "prefs.audioSettings",
+      "names": [
+        "KvU"
+      ],
+      "desc": "()Lcom/bitwig/flt/prefs/rTw;"
+    },
+    "prefs.controller.noteInputs": {
+      "class": "prefs.controller",
+      "names": [
+        "TWe"
+      ],
+      "desc": "()Ljava/util/List;"
+    },
+    "prefs.controllerSettings.controllers": {
+      "class": "prefs.controllerSettings",
+      "names": [
+        "TWe"
+      ],
+      "desc": "()Lcom/bitwig/flt/prefs/q1;"
+    },
+    "prefs.controllers.list": {
+      "class": "prefs.controllers",
+      "names": [
+        "yzu"
+      ],
+      "desc": "()Ljava/util/List;"
+    },
+    "prefs.noteInput.assign": {
+      "class": "prefs.noteInput",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(LWA;)V"
+    },
+    "preset.document.disposed": {
+      "class": "preset.document",
+      "names": [
+        "O_"
+      ],
+      "desc": "()Z"
+    },
+    "preset.document.metadata": {
+      "class": "preset.document",
+      "names": [
+        "FUU"
+      ],
+      "desc": "()LnOE;"
+    },
+    "preset.document.save": {
+      "class": "preset.document",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(Ljava/io/File;ZZ)V"
+    },
+    "preset.metadata.creator": {
+      "class": "preset.metadata",
+      "names": [
+        "cyM"
+      ],
+      "desc": "()Ljava/lang/String;"
+    },
+    "preset.metadata.setCategory": {
+      "class": "preset.metadata",
+      "names": [
+        "upb"
+      ],
+      "desc": "(Ljava/lang/String;)V"
+    },
+    "preset.metadata.setComment": {
+      "class": "preset.metadata",
+      "names": [
+        "oUy"
+      ],
+      "desc": "(Ljava/lang/String;)V"
+    },
+    "preset.metadata.setCreator": {
+      "class": "preset.metadata",
+      "names": [
+        "PDZ"
+      ],
+      "desc": "(Ljava/lang/String;)V"
+    },
+    "preset.metadata.setName": {
+      "class": "preset.metadata",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(Ljava/lang/String;)V"
+    },
+    "preset.metadata.setTags": {
+      "class": "preset.metadata",
+      "names": [
+        "FUU"
+      ],
+      "desc": "(Ljava/lang/String;)V"
+    },
+    "project.begin": {
+      "class": "project",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(Ljava/lang/String;Z)V"
+    },
+    "project.devices": {
+      "class": "project",
+      "names": [
+        "EMG"
+      ],
+      "desc": "()Lcom/bitwig/flt/document/core/master/bjJ;"
+    },
+    "project.end": {
+      "class": "project",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(Z)V"
+    },
+    "project.engineActive": {
+      "class": "project",
+      "names": [
+        "vnz"
+      ],
+      "desc": "()Z"
+    },
+    "project.keySignature.displayName": {
+      "class": "project.keySignature",
+      "names": [
+        "BEU"
+      ],
+      "desc": "()LzSR;"
+    },
+    "project.keySignatureBase.rootKey": {
+      "class": "project.keySignatureBase",
+      "names": [
+        "Skw"
+      ],
+      "desc": "()LbFB;"
+    },
+    "project.keySignatureBase.scale": {
+      "class": "project.keySignatureBase",
+      "names": [
+        "TYk"
+      ],
+      "desc": "()LtfF;"
+    },
+    "project.load": {
+      "class": "project",
+      "names": [
+        "sxw"
+      ],
+      "desc": "([Ljava/lang/String;Lj;)V"
+    },
+    "project.missingFileSet.count": {
+      "class": "project.missingFileSet",
+      "names": [
+        "KoX"
+      ],
+      "desc": "()I"
+    },
+    "project.missingFiles": {
+      "class": "project",
+      "names": [
+        "FK3"
+      ],
+      "desc": "()Lcom/bitwig/flt/document/core/master/RcE;"
+    },
+    "project.remote": {
+      "class": "project",
+      "names": [
+        "vQx"
+      ],
+      "desc": "()Z"
+    },
+    "project.renderBlocker": {
+      "class": "project",
+      "names": [
+        "UqD"
+      ],
+      "desc": "()Ljava/lang/String;"
+    },
+    "project.renderJob": {
+      "class": "project",
+      "names": [
+        "kr1"
+      ],
+      "desc": "()LsP;"
+    },
+    "project.rootTrack": {
+      "class": "project",
+      "names": [
+        "eZk"
+      ],
+      "desc": "()Lcom/bitwig/flt/document/core/master/tTS;"
+    },
+    "project.state.closing": {
+      "class": "project.state",
+      "names": [
+        "HS2"
+      ],
+      "desc": "()Z"
+    },
+    "project.state.saving": {
+      "class": "project.state",
+      "names": [
+        "QlV"
+      ],
+      "desc": "()Z"
+    },
+    "project.state.selections": {
+      "class": "project.state",
+      "names": [
+        "bas"
+      ],
+      "desc": "()LvTh;"
+    },
+    "project.state.setTempo": {
+      "class": "project.state",
+      "names": [
+        "DDn"
+      ],
+      "desc": "(D)V"
+    },
+    "project.state.transport": {
+      "class": "project.state",
+      "names": [
+        "Vyi"
+      ],
+      "desc": "()Lwli;"
+    },
+    "project.tonalSpaceBase.keySignature": {
+      "class": "project.tonalSpaceBase",
+      "names": [
+        "bDu"
+      ],
+      "desc": "()LgiF;"
+    },
+    "project.transport.automationLanes": {
+      "class": "project.transport",
+      "names": [
+        "Bpr"
+      ],
+      "desc": "()LXTR;"
+    },
+    "project.transport.tempo": {
+      "class": "project.transport",
+      "names": [
+        "bUi"
+      ],
+      "desc": "()LMbe;"
+    },
+    "project.transport.timeSignature": {
+      "class": "project.transport",
+      "names": [
+        "Yvp"
+      ],
+      "desc": "()LzjN;"
+    },
+    "project.transport.tonalSpace": {
+      "class": "project.transport",
+      "names": [
+        "wTV"
+      ],
+      "desc": "()LEad;"
+    },
+    "proxy.clipSlot.clip": {
+      "class": "proxy.clipSlot",
+      "names": [
+        "getClip"
+      ],
+      "desc": "()Lfuq;"
+    },
+    "proxy.controlSurface.deepestTarget": {
+      "class": "proxy.controlSurface",
+      "names": [
+        "getDeepestTarget"
+      ],
+      "desc": "()Ljava/lang/Object;"
+    },
+    "proxy.controlSurface.target": {
+      "class": "proxy.controlSurface",
+      "names": [
+        "getTarget"
+      ],
+      "desc": "()Ljava/lang/Object;"
+    },
+    "quantize.settings.endAmount": {
+      "class": "quantize.settings",
+      "names": [
+        "cAX"
+      ],
+      "desc": "()Lcom/bitwig/ramona/core/Myd;"
+    },
+    "quantize.settings.endQuantization": {
+      "class": "quantize.settings",
+      "names": [
+        "HYB"
+      ],
+      "desc": "()Lcom/bitwig/ramona/core/evZ;"
+    },
+    "quantize.settings.grid": {
+      "class": "quantize.settings",
+      "names": [
+        "VWV"
+      ],
+      "desc": "()Lcom/bitwig/ramona/core/evZ;"
+    },
+    "quantize.settings.humanize": {
+      "class": "quantize.settings",
+      "names": [
+        "BEU"
+      ],
+      "desc": "()Lcom/bitwig/ramona/core/Myd;"
+    },
+    "quantize.settings.overlapCorrection": {
+      "class": "quantize.settings",
+      "names": [
+        "tUk"
+      ],
+      "desc": "()Lcom/bitwig/ramona/core/jQN;"
+    },
+    "quantize.settings.positionAmount": {
+      "class": "quantize.settings",
+      "names": [
+        "Dmn"
+      ],
+      "desc": "()Lcom/bitwig/ramona/core/Myd;"
+    },
+    "quantize.settings.startAmount": {
+      "class": "quantize.settings",
+      "names": [
+        "Nr"
+      ],
+      "desc": "()Lcom/bitwig/ramona/core/Myd;"
+    },
+    "quantize.settings.subdivision": {
+      "class": "quantize.settings",
+      "names": [
+        "byo"
+      ],
+      "desc": "()Lcom/bitwig/ramona/core/evZ;"
+    },
+    "quantize.settings.swing": {
+      "class": "quantize.settings",
+      "names": [
+        "beK"
+      ],
+      "desc": "()Lcom/bitwig/ramona/core/Myd;"
+    },
+    "quantize.settings.useEditorGrid": {
+      "class": "quantize.settings",
+      "names": [
+        "cyM"
+      ],
+      "desc": "()Lcom/bitwig/ramona/core/jQN;"
+    },
+    "remote.devicePages.create": {
+      "class": "remote.devicePages",
+      "names": [
+        "QOQ"
+      ],
+      "desc": "()Lcom/bitwig/flt/document/core/master/device/AkA;"
+    },
+    "remote.devicePages.delete": {
+      "class": "remote.devicePages",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(LBW2;)V"
+    },
+    "remote.devicePages.pages": {
+      "class": "remote.devicePages",
+      "names": [
+        "FUU"
+      ],
+      "desc": "()Ljava/util/List;"
+    },
+    "remote.host.allPages": {
+      "class": "remote.host",
+      "names": [
+        "cS_"
+      ],
+      "desc": "()Ljava/util/stream/Stream;"
+    },
+    "remote.host.devicePages": {
+      "class": "remote.host",
+      "names": [
+        "EcR"
+      ],
+      "desc": "()Lcom/bitwig/flt/document/core/master/device/VQm;"
+    },
+    "remote.host.presetPages": {
+      "class": "remote.host",
+      "names": [
+        "HYB"
+      ],
+      "desc": "()Lcom/bitwig/flt/document/core/master/device/pzG;"
+    },
+    "remote.host.visiblePages": {
+      "class": "remote.host",
+      "names": [
+        "G3A"
+      ],
+      "desc": "()Ljava/util/stream/Stream;"
+    },
+    "remote.page.clear": {
+      "class": "remote.page",
+      "names": [
+        "PDZ"
+      ],
+      "desc": "(I)V"
+    },
+    "remote.page.eligible": {
+      "class": "remote.page",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(LopH;)Z"
+    },
+    "remote.page.list": {
+      "class": "remote.page",
+      "names": [
+        "gou"
+      ],
+      "desc": "()Lcom/bitwig/flt/document/core/master/device/VQm;"
+    },
+    "remote.page.map": {
+      "class": "remote.page",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(ILjava/lang/String;Lcom/bitwig/flt/document/core/iface/Gvk;)V"
+    },
+    "remote.page.name": {
+      "class": "remote.page",
+      "names": [
+        "byo"
+      ],
+      "desc": "()Ljava/lang/String;"
+    },
+    "remote.page.owner": {
+      "class": "remote.page",
+      "names": [
+        "TYk"
+      ],
+      "desc": "()Lcom/bitwig/flt/document/core/master/device/A1A;"
+    },
+    "remote.page.rename": {
+      "class": "remote.page",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(Ljava/lang/String;)V"
+    },
+    "remote.page.slot": {
+      "class": "remote.page",
+      "names": [
+        "oUy"
+      ],
+      "desc": "(I)Lcom/bitwig/flt/document/core/master/device/rTw;"
+    },
+    "remote.slot.label": {
+      "class": "remote.slot",
+      "names": [
+        "cyM"
+      ],
+      "desc": "()Ljava/lang/String;"
+    },
+    "remote.slot.target": {
+      "class": "remote.slot",
+      "names": [
+        "BEU"
+      ],
+      "desc": "()LHXB;"
+    },
+    "render.bounceOperation.create": {
+      "class": "render.bounceOperation",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(Ljava/util/List;LnAC;)LZaI;"
+    },
+    "render.bounceOperation.perform": {
+      "class": "render.bounceOperation",
+      "names": [
+        "FUU"
+      ],
+      "desc": "()V"
+    },
+    "render.bounceOptions.create": {
+      "class": "render.bounceOptions",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(Lmkd;)LnAC;"
+    },
+    "render.bounceOptions.setInPlace": {
+      "class": "render.bounceOptions",
+      "names": [
+        "Ac"
+      ],
+      "desc": "(Z)V"
+    },
+    "render.bouncer.bounce": {
+      "class": "render.bouncer",
+      "names": [
+        "PDZ"
+      ],
+      "desc": "(Lcom/bitwig/flt/document/core/master/nB3;Ljava/util/Collection;DDLmkd;)V"
+    },
+    "render.bouncer.clipsContext": {
+      "class": "render.bouncer",
+      "names": [
+        "PDZ"
+      ],
+      "desc": "(Ljava/util/List;)Lcom/bitwig/flt/document/core/master/ZCd;"
+    },
+    "render.bouncer.lanesContext": {
+      "class": "render.bouncer",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(Ljava/util/List;)Lcom/bitwig/flt/document/core/master/ZCd;"
+    },
+    "render.exporter.export": {
+      "class": "render.exporter",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(Ljava/util/List;[Ljava/lang/String;ZZLn2q;ZLyw3;ZLjMV;ZLJLO;DDLmkd;LQW2;ZZI)V"
+    },
+    "render.job.latch": {
+      "class": "render.job",
+      "names": [
+        "BEU"
+      ],
+      "desc": "()Ljava/util/concurrent/CountDownLatch;"
+    },
+    "routing.bus.owner": {
+      "class": "routing.bus",
+      "names": [
+        "yzu"
+      ],
+      "desc": "()Lfwd;"
+    },
+    "routing.busDescriptor.uuid": {
+      "class": "routing.busDescriptor",
+      "names": [
+        "o1j"
+      ],
+      "desc": "()Ljava/util/UUID;"
+    },
+    "routing.channel.audioInput": {
+      "class": "routing.channel",
+      "names": [
+        "a1z"
+      ],
+      "desc": "()Lygl;"
+    },
+    "routing.channel.input": {
+      "class": "routing.channel",
+      "names": [
+        "ZSr"
+      ],
+      "desc": "()LcGX;"
+    },
+    "routing.channel.kind": {
+      "class": "routing.channel",
+      "names": [
+        "HYB"
+      ],
+      "desc": "()LfB;"
+    },
+    "routing.channel.noteInput": {
+      "class": "routing.channel",
+      "names": [
+        "QAA"
+      ],
+      "desc": "()LtIf;"
+    },
+    "routing.channel.notes": {
+      "class": "routing.channel",
+      "names": [
+        "alq"
+      ],
+      "desc": "()LsJX;"
+    },
+    "routing.channel.output": {
+      "class": "routing.channel",
+      "names": [
+        "juU"
+      ],
+      "desc": "()LfAz;"
+    },
+    "routing.channel.postFader": {
+      "class": "routing.channel",
+      "names": [
+        "SYm"
+      ],
+      "desc": "()LPDi;"
+    },
+    "routing.channel.preFader": {
+      "class": "routing.channel",
+      "names": [
+        "umb"
+      ],
+      "desc": "()Lbmf;"
+    },
+    "routing.component.kinds": {
+      "class": "routing.component",
+      "names": [
+        "sxw"
+      ],
+      "desc": "()Ljava/util/EnumSet;"
+    },
+    "routing.controllerDescriptor.instance": {
+      "class": "routing.controllerDescriptor",
+      "names": [
+        "cAX"
+      ],
+      "desc": "()I"
+    },
+    "routing.controllerDescriptor.name": {
+      "class": "routing.controllerDescriptor",
+      "names": [
+        "byo"
+      ],
+      "desc": "()Ljava/lang/String;"
+    },
+    "routing.controllerDescriptor.noteInput": {
+      "class": "routing.controllerDescriptor",
+      "names": [
+        "z31"
+      ],
+      "desc": "()I"
+    },
+    "routing.controllerDescriptor.uuid": {
+      "class": "routing.controllerDescriptor",
+      "names": [
+        "Nr"
+      ],
+      "desc": "()Ljava/util/UUID;"
+    },
+    "routing.controllerSource.descriptors": {
+      "class": "routing.controllerSource",
+      "names": [
+        "tUk"
+      ],
+      "desc": "()Ljava/util/List;"
+    },
+    "routing.destinationSelector.accepts": {
+      "class": "routing.destinationSelector",
+      "names": [
+        "PDZ"
+      ],
+      "desc": "(Ljava/lang/Object;)Z"
+    },
+    "routing.destinationSelector.clear": {
+      "class": "routing.destinationSelector",
+      "names": [
+        "Nr"
+      ],
+      "desc": "()V"
+    },
+    "routing.destinationSelector.current": {
+      "class": "routing.destinationSelector",
+      "names": [
+        "DDn"
+      ],
+      "desc": "()LXSc;"
+    },
+    "routing.destinationSelector.set": {
+      "class": "routing.destinationSelector",
+      "names": [
+        "FUU"
+      ],
+      "desc": "(LXSc;)V"
+    },
+    "routing.hardwareAudioSource.descriptors": {
+      "class": "routing.hardwareAudioSource",
+      "names": [
+        "QQm"
+      ],
+      "desc": "()Ljava/util/List;"
+    },
+    "routing.named.name": {
+      "class": "routing.named",
+      "names": [
+        "OsS"
+      ],
+      "desc": "()Ljava/lang/String;"
+    },
+    "routing.selectable.selector": {
+      "class": "routing.selectable",
+      "names": [
+        "xat"
+      ],
+      "desc": "()LcGX;"
+    },
+    "routing.sourceSelector.accepts": {
+      "class": "routing.sourceSelector",
+      "names": [
+        "PDZ"
+      ],
+      "desc": "(Ljava/lang/Object;)Z"
+    },
+    "routing.sourceSelector.clear": {
+      "class": "routing.sourceSelector",
+      "names": [
+        "Nr"
+      ],
+      "desc": "()V"
+    },
+    "routing.sourceSelector.current": {
+      "class": "routing.sourceSelector",
+      "names": [
+        "DDn"
+      ],
+      "desc": "()LYWl;"
+    },
+    "routing.sourceSelector.set": {
+      "class": "routing.sourceSelector",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(LYWl;)V"
+    },
+    "routing.sourceSelector.setHardwareAudio": {
+      "class": "routing.sourceSelector",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(LMOh;)V"
+    },
+    "sample.multisample.zones": {
+      "class": "sample.multisample",
+      "names": [
+        "cyM"
+      ],
+      "desc": "()Ljava/util/List;"
+    },
+    "sample.single.end": {
+      "class": "sample.single",
+      "names": [
+        "idn"
+      ],
+      "desc": "()D"
+    },
+    "sample.single.keyTrack": {
+      "class": "sample.single",
+      "names": [
+        "EEN"
+      ],
+      "desc": "()D"
+    },
+    "sample.single.name": {
+      "class": "sample.single",
+      "names": [
+        "bP_"
+      ],
+      "desc": "()Ljava/lang/String;"
+    },
+    "sample.single.rootKey": {
+      "class": "sample.single",
+      "names": [
+        "Dmn"
+      ],
+      "desc": "()I"
+    },
+    "sample.single.setEnd": {
+      "class": "sample.single",
+      "names": [
+        "PDZ"
+      ],
+      "desc": "(D)V"
+    },
+    "sample.single.setKeyTrack": {
+      "class": "sample.single",
+      "names": [
+        "TYk"
+      ],
+      "desc": "(D)V"
+    },
+    "sample.single.setRootKey": {
+      "class": "sample.single",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(I)V"
+    },
+    "sample.single.setStart": {
+      "class": "sample.single",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(D)V"
+    },
+    "sample.single.start": {
+      "class": "sample.single",
+      "names": [
+        "Skw"
+      ],
+      "desc": "()D"
+    },
+    "sample.slice.end": {
+      "class": "sample.slice",
+      "names": [
+        "FUU"
+      ],
+      "desc": "()D"
+    },
+    "sample.slice.start": {
+      "class": "sample.slice",
+      "names": [
+        "upb"
+      ],
+      "desc": "()D"
+    },
+    "sample.sliceBase.manual": {
+      "class": "sample.sliceBase",
+      "names": [
+        "Nr"
+      ],
+      "desc": "()Z"
+    },
+    "sample.sliced.sliceKey": {
+      "class": "sample.sliced",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(LfS;)I"
+    },
+    "sample.slicedBase.beatRate": {
+      "class": "sample.slicedBase",
+      "names": [
+        "yzu"
+      ],
+      "desc": "()LcK;"
+    },
+    "sample.slicedBase.divisions": {
+      "class": "sample.slicedBase",
+      "names": [
+        "Egj"
+      ],
+      "desc": "()I"
+    },
+    "sample.slicedBase.insertSlice": {
+      "class": "sample.slicedBase",
+      "names": [
+        "oUy"
+      ],
+      "desc": "(D)V"
+    },
+    "sample.slicedBase.keyTrack": {
+      "class": "sample.slicedBase",
+      "names": [
+        "LRS"
+      ],
+      "desc": "()D"
+    },
+    "sample.slicedBase.mode": {
+      "class": "sample.slicedBase",
+      "names": [
+        "i3E"
+      ],
+      "desc": "()LdB;"
+    },
+    "sample.slicedBase.moveSlice": {
+      "class": "sample.slicedBase",
+      "names": [
+        "PDZ"
+      ],
+      "desc": "(LkxM;D)V"
+    },
+    "sample.slicedBase.onsetSensitivity": {
+      "class": "sample.slicedBase",
+      "names": [
+        "Wcz"
+      ],
+      "desc": "()D"
+    },
+    "sample.slicedBase.pitchSensitivity": {
+      "class": "sample.slicedBase",
+      "names": [
+        "hti"
+      ],
+      "desc": "()D"
+    },
+    "sample.slicedBase.rangeEnd": {
+      "class": "sample.slicedBase",
+      "names": [
+        "tm2"
+      ],
+      "desc": "()D"
+    },
+    "sample.slicedBase.rangeStart": {
+      "class": "sample.slicedBase",
+      "names": [
+        "bIn"
+      ],
+      "desc": "()D"
+    },
+    "sample.slicedBase.removeSlice": {
+      "class": "sample.slicedBase",
+      "names": [
+        "oUy"
+      ],
+      "desc": "(LkxM;)V"
+    },
+    "sample.slicedBase.rootKey": {
+      "class": "sample.slicedBase",
+      "names": [
+        "E1x"
+      ],
+      "desc": "()I"
+    },
+    "sample.slicedBase.setBeatRate": {
+      "class": "sample.slicedBase",
+      "names": [
+        "PDZ"
+      ],
+      "desc": "(LcK;)V"
+    },
+    "sample.slicedBase.setDivisions": {
+      "class": "sample.slicedBase",
+      "names": [
+        "Dmn"
+      ],
+      "desc": "(I)V"
+    },
+    "sample.slicedBase.setKeyTrack": {
+      "class": "sample.slicedBase",
+      "names": [
+        "bDu"
+      ],
+      "desc": "(D)V"
+    },
+    "sample.slicedBase.setMode": {
+      "class": "sample.slicedBase",
+      "names": [
+        "PDZ"
+      ],
+      "desc": "(LdB;)V"
+    },
+    "sample.slicedBase.setOnsetSensitivity": {
+      "class": "sample.slicedBase",
+      "names": [
+        "z31"
+      ],
+      "desc": "(D)V"
+    },
+    "sample.slicedBase.setPitchSensitivity": {
+      "class": "sample.slicedBase",
+      "names": [
+        "Skw"
+      ],
+      "desc": "(D)V"
+    },
+    "sample.slicedBase.setRootKey": {
+      "class": "sample.slicedBase",
+      "names": [
+        "nRx"
+      ],
+      "desc": "(I)V"
+    },
+    "sample.slicedBase.setSliceAssignment": {
+      "class": "sample.slicedBase",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(Lch;)V"
+    },
+    "sample.slicedBase.sliceAssignment": {
+      "class": "sample.slicedBase",
+      "names": [
+        "Rik"
+      ],
+      "desc": "()Lch;"
+    },
+    "sample.slicedBase.slices": {
+      "class": "sample.slicedBase",
+      "names": [
+        "TYk"
+      ],
+      "desc": "()Ljava/util/List;"
+    },
+    "sample.zoneBase.highKey": {
+      "class": "sample.zoneBase",
+      "names": [
+        "Nr"
+      ],
+      "desc": "()I"
+    },
+    "sample.zoneBase.highVelocity": {
+      "class": "sample.zoneBase",
+      "names": [
+        "beK"
+      ],
+      "desc": "()I"
+    },
+    "sample.zoneBase.lowKey": {
+      "class": "sample.zoneBase",
+      "names": [
+        "KvU"
+      ],
+      "desc": "()I"
+    },
+    "sample.zoneBase.lowVelocity": {
+      "class": "sample.zoneBase",
+      "names": [
+        "Dmn"
+      ],
+      "desc": "()I"
+    },
+    "sample.zoneBase.sample": {
+      "class": "sample.zoneBase",
+      "names": [
+        "tm2"
+      ],
+      "desc": "()LJaL;"
+    },
+    "sample.zoneBase.setHighKey": {
+      "class": "sample.zoneBase",
+      "names": [
+        "oUy"
+      ],
+      "desc": "(I)V"
+    },
+    "sample.zoneBase.setHighVelocity": {
+      "class": "sample.zoneBase",
+      "names": [
+        "FUU"
+      ],
+      "desc": "(I)V"
+    },
+    "sample.zoneBase.setLowKey": {
+      "class": "sample.zoneBase",
+      "names": [
+        "PDZ"
+      ],
+      "desc": "(I)V"
+    },
+    "sample.zoneBase.setLowVelocity": {
+      "class": "sample.zoneBase",
+      "names": [
+        "upb"
+      ],
+      "desc": "(I)V"
+    },
+    "sampler.factory.create": {
+      "class": "sampler.factory",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(Lcom/bitwig/flt/document/core/master/ZTR;DDZ)Lcom/bitwig/flt/document/core/master/device/OnC;"
+    },
+    "sampler.factory.slice": {
+      "class": "sampler.factory",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(Lcom/bitwig/flt/document/core/master/device/OnC;)V"
+    },
+    "sampler.resourceComponent": {
+      "class": "sampler",
+      "names": [
+        "PL"
+      ],
+      "desc": "()Ldut;"
+    },
+    "sampler.resourceComponent.load": {
+      "class": "sampler.resourceComponent",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(Lcom/bitwig/flt/document/core/master/ZTR;Z)V"
+    },
+    "sampler.resourceSlot.resource": {
+      "class": "sampler.resourceSlot",
+      "names": [
+        "EcR"
+      ],
+      "desc": "()Lwv1;"
+    },
+    "selection.base.clipCursor": {
+      "class": "selection.base",
+      "names": [
+        "JCX"
+      ],
+      "desc": "()LhCU;"
+    },
+    "selection.base.deleteAndPull": {
+      "class": "selection.base",
+      "names": [
+        "Vt1"
+      ],
+      "desc": "()V"
+    },
+    "selection.base.duplicateAndPush": {
+      "class": "selection.base",
+      "names": [
+        "dUm"
+      ],
+      "desc": "()V"
+    },
+    "selection.base.items": {
+      "class": "selection.base",
+      "names": [
+        "upb"
+      ],
+      "desc": "()Ljava/util/List;"
+    },
+    "selection.base.setClipCursor": {
+      "class": "selection.base",
+      "names": [
+        "PDZ"
+      ],
+      "desc": "(LhCU;)V"
+    },
+    "selection.descriptor.invoke": {
+      "class": "selection.descriptor",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(Lmq;ILjava/util/List;)Ljava/lang/Object;"
+    },
+    "selection.document.arranger": {
+      "class": "selection.document",
+      "names": [
+        "MEj"
+      ],
+      "desc": "()LzRt;"
+    },
+    "selection.documentBase.quantizeAudio": {
+      "class": "selection.documentBase",
+      "names": [
+        "Wcz"
+      ],
+      "desc": "()LcCh;"
+    },
+    "selection.documentBase.tracks": {
+      "class": "selection.documentBase",
+      "names": [
+        "rIF"
+      ],
+      "desc": "()Lgrq;"
+    },
+    "selection.editable.itemHandler": {
+      "class": "selection.editable",
+      "names": [
+        "PDZ"
+      ],
+      "desc": "(Ljava/util/Collection;Z)Lygg;"
+    },
+    "selection.editable.set": {
+      "class": "selection.editable",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(Ljava/util/Collection;)V"
+    },
+    "selection.itemHandler.quantizeAudio": {
+      "class": "selection.itemHandler",
+      "names": [
+        "VWV"
+      ],
+      "desc": "(Ljava/util/Collection;LKc3;)V"
+    },
+    "selection.itemHandler.sliceInPlace": {
+      "class": "selection.itemHandler",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(Ljava/util/Collection;Lcr;Lfh;LKc3;D)V"
+    },
+    "selection.objects.descriptor": {
+      "class": "selection.objects",
+      "names": [
+        "oWP"
+      ],
+      "desc": "()LuDR;"
+    },
+    "selection.panel.objects": {
+      "class": "selection.panel",
+      "names": [
+        "i3E"
+      ],
+      "desc": "()LGyv;"
+    },
+    "selection.panel.time": {
+      "class": "selection.panel",
+      "names": [
+        "KBl"
+      ],
+      "desc": "()LLTT;"
+    },
+    "selection.timeBase.from": {
+      "class": "selection.timeBase",
+      "names": [
+        "Nr"
+      ],
+      "desc": "()D"
+    },
+    "selection.timeBase.insertSilence": {
+      "class": "selection.timeBase",
+      "names": [
+        "bIn"
+      ],
+      "desc": "()V"
+    },
+    "selection.timeBase.setRange": {
+      "class": "selection.timeBase",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(DD)V"
+    },
+    "selection.timeBase.split": {
+      "class": "selection.timeBase",
+      "names": [
+        "tUk"
+      ],
+      "desc": "()V"
+    },
+    "selection.timeBase.to": {
+      "class": "selection.timeBase",
+      "names": [
+        "Dmn"
+      ],
+      "desc": "()D"
+    },
+    "slice.destination.create": {
+      "class": "slice.destination",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(Ljava/util/List;I)V"
+    },
+    "slice.slicer.of": {
+      "class": "slice.slicer",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(Lct;D)Lggc;"
+    },
+    "slice.source.end": {
+      "class": "slice.source",
+      "names": [
+        "FUU"
+      ],
+      "desc": "()D"
+    },
+    "slice.source.place": {
+      "class": "slice.source",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(LaGL;Lfwd;)V"
+    },
+    "slice.source.start": {
+      "class": "slice.source",
+      "names": [
+        "upb"
+      ],
+      "desc": "()D"
+    },
+    "slice.splitter.slices": {
+      "class": "slice.splitter",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(LVZu;)Ljava/util/List;"
+    },
+    "steps.array.data": {
+      "class": "steps.array",
+      "names": [
+        "cyM"
+      ],
+      "desc": "()[F"
+    },
+    "steps.array.identifier": {
+      "class": "steps.array",
+      "names": [
+        "aB_"
+      ],
+      "desc": "()Ljava/lang/String;"
+    },
+    "steps.array.length": {
+      "class": "steps.array",
+      "names": [
+        "Skw"
+      ],
+      "desc": "()I"
+    },
+    "steps.array.property": {
+      "class": "steps.array",
+      "names": [
+        "z31"
+      ],
+      "desc": "()Lcom/bitwig/ramona/core/vWa;"
+    },
+    "steps.array.set": {
+      "class": "steps.array",
+      "names": [
+        "upb"
+      ],
+      "desc": "([F)V"
+    },
+    "stretch.clipOperation.create": {
+      "class": "stretch.clipOperation",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(Ljava/util/List;LHYf;Lygg;)LmKl;"
+    },
+    "stretch.operation.perform": {
+      "class": "stretch.operation",
+      "names": [
+        "FUU"
+      ],
+      "desc": "()V"
+    },
+    "stretch.operation.setKeepEnd": {
+      "class": "stretch.operation",
+      "names": [
+        "PDZ"
+      ],
+      "desc": "(Z)V"
+    },
+    "stretch.operation.setTempo": {
+      "class": "stretch.operation",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(D)V"
+    },
+    "time.positioned.position": {
+      "class": "time.positioned",
+      "names": [
+        "cGX"
+      ],
+      "desc": "()Lcom/bitwig/ramona/core/Myd;"
+    },
+    "time.range.setLength": {
+      "class": "time.range",
+      "names": [
+        "KvU"
+      ],
+      "desc": "(D)V"
+    },
+    "time.sized.duration": {
+      "class": "time.sized",
+      "names": [
+        "WCx"
+      ],
+      "desc": "()Lcom/bitwig/ramona/core/Myd;"
+    },
+    "timeline.delete": {
+      "class": "timeline",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(Ljava/util/Collection;)V"
+    },
+    "timeline.insert": {
+      "class": "timeline",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(LRxc;ZZLdH;)V"
+    },
+    "timeline.remove": {
+      "class": "timeline",
+      "names": [
+        "PDZ"
+      ],
+      "desc": "(LRxc;)V"
+    },
+    "track.alias.selections": {
+      "class": "track.alias",
+      "names": [
+        "rrw"
+      ],
+      "desc": "()LIEF;"
+    },
+    "track.alias.uuid": {
+      "class": "track.alias",
+      "names": [
+        "i"
+      ],
+      "desc": "()Ljava/util/UUID;"
+    },
+    "track.channel.automationLanes": {
+      "class": "track.channel",
+      "names": [
+        "OD1"
+      ],
+      "desc": "()LjY1;"
+    },
+    "track.channel.devices": {
+      "class": "track.channel",
+      "names": [
+        "LQO"
+      ],
+      "desc": "()Lcom/bitwig/flt/document/core/master/device/IXS;"
+    },
+    "track.channel.mainLane": {
+      "class": "track.channel",
+      "names": [
+        "ovW"
+      ],
+      "desc": "()Llrl;"
+    },
+    "track.channel.midiParameters": {
+      "class": "track.channel",
+      "names": [
+        "uSh"
+      ],
+      "desc": "()Lla1;"
+    },
+    "track.channel.mixer": {
+      "class": "track.channel",
+      "names": [
+        "ByZ"
+      ],
+      "desc": "()LrF;"
+    },
+    "track.group.alias": {
+      "class": "track.group",
+      "names": [
+        "mDb"
+      ],
+      "desc": "()LkDX;"
+    },
+    "track.groupNode.add": {
+      "class": "track.groupNode",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(Lcom/bitwig/flt/document/core/master/J1X;)V"
+    },
+    "track.groupNode.groupTracks": {
+      "class": "track.groupNode",
+      "names": [
+        "PDZ"
+      ],
+      "desc": "(Ljava/util/List;)V"
+    },
+    "track.groupNode.ungroup": {
+      "class": "track.groupNode",
+      "names": [
+        "RFx"
+      ],
+      "desc": "()V"
+    },
+    "track.mixer.channel": {
+      "class": "track.mixer",
+      "names": [
+        "dmb"
+      ],
+      "desc": "()Lfwd;"
+    },
+    "track.mixer.controls": {
+      "class": "track.mixer",
+      "names": [
+        "es_"
+      ],
+      "desc": "()Lcom/bitwig/flt/document/core/master/device/SXK;"
+    },
+    "track.player.hasAudioClips": {
+      "class": "track.player",
+      "names": [
+        "upb"
+      ],
+      "desc": "()Z"
+    },
+    "track.player.hasNoteClips": {
+      "class": "track.player",
+      "names": [
+        "PW"
+      ],
+      "desc": "()Z"
+    },
+    "track.player.slot": {
+      "class": "track.player",
+      "names": [
+        "oUy"
+      ],
+      "desc": "(I)LPau;"
+    },
+    "track.root.create": {
+      "class": "track.root",
+      "names": [
+        "PDZ"
+      ],
+      "desc": "(LfB;)Lfwd;"
+    },
+    "track.root.tracks": {
+      "class": "track.root",
+      "names": [
+        "akW"
+      ],
+      "desc": "()Ljava/util/List;"
+    },
+    "track.selections.device": {
+      "class": "track.selections",
+      "names": [
+        "Nr"
+      ],
+      "desc": "()LGBD;"
+    },
+    "transport.timeSignatureCodec.format": {
+      "class": "transport.timeSignatureCodec",
+      "names": [
+        "Ac"
+      ],
+      "desc": "(I)Ljava/lang/String;"
+    },
+    "transport.timeSignatureCodec.parse": {
+      "class": "transport.timeSignatureCodec",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(Ljava/lang/String;)I"
+    },
+    "transport.timeSignatureCodec.valid": {
+      "class": "transport.timeSignatureCodec",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(I)Z"
+    },
+    "ui.arrangerPanel.widget": {
+      "class": "ui.arrangerPanel",
+      "names": [
+        "Njf"
+      ],
+      "desc": "()LaZc;"
+    },
+    "ui.arrangerWidget.launcher": {
+      "class": "ui.arrangerWidget",
+      "names": [
+        "VUj"
+      ],
+      "desc": "()LaFN;"
+    },
+    "ui.arrangerWidget.timeline": {
+      "class": "ui.arrangerWidget",
+      "names": [
+        "Caa"
+      ],
+      "desc": "()LaFZ;"
+    },
+    "ui.dialogBase.cancel": {
+      "class": "ui.dialogBase",
+      "names": [
+        "ikh"
+      ],
+      "desc": "()Z"
+    },
+    "ui.dialogBase.no": {
+      "class": "ui.dialogBase",
+      "names": [
+        "wVD"
+      ],
+      "desc": "()Z"
+    },
+    "ui.dialogBase.ok": {
+      "class": "ui.dialogBase",
+      "names": [
+        "fKj"
+      ],
+      "desc": "()Z"
+    },
+    "ui.dialogBase.yes": {
+      "class": "ui.dialogBase",
+      "names": [
+        "arK"
+      ],
+      "desc": "()Z"
+    },
+    "ui.dialogWindow.title": {
+      "class": "ui.dialogWindow",
+      "names": [
+        "STi"
+      ],
+      "desc": "()Ljava/lang/String;"
+    },
+    "ui.focusable.focusState": {
+      "class": "ui.focusable",
+      "names": [
+        "SkR"
+      ],
+      "desc": "()LdqT;"
+    },
+    "ui.mainView.panel": {
+      "class": "ui.mainView",
+      "names": [
+        "oUy"
+      ],
+      "desc": "(Ljava/lang/Class;)LaZv;"
+    },
+    "ui.mainWindow.view": {
+      "class": "ui.mainWindow",
+      "names": [
+        "NlN"
+      ],
+      "desc": "()LaCO;"
+    },
+    "ui.messageDialog.message": {
+      "class": "ui.messageDialog",
+      "names": [
+        "cGX"
+      ],
+      "desc": "()Ljava/lang/String;"
+    },
+    "ui.timelinePanel.timeline": {
+      "class": "ui.timelinePanel",
+      "names": [
+        "yla"
+      ],
+      "desc": "()Lcom/bitwig/flt/widget/core/timeline/fSU;"
+    },
+    "ui.widget.isInside": {
+      "class": "ui.widget",
+      "names": [
+        "nRx"
+      ],
+      "desc": "(Ldws;)Z"
+    },
+    "ui.widget.requestFocus": {
+      "class": "ui.widget",
+      "names": [
+        "jx_"
+      ],
+      "desc": "()V"
+    },
+    "ui.widget.root": {
+      "class": "ui.widget",
+      "names": [
+        "kQ_"
+      ],
+      "desc": "()Ldtq;"
+    },
+    "ui.windowRoot.focusedWidget": {
+      "class": "ui.windowRoot",
+      "names": [
+        "Fjh"
+      ],
+      "desc": "()Ldws;"
+    },
+    "value.scale.normalized": {
+      "class": "value.scale",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(LeU1;)D"
+    },
+    "voicing.allowOverlappingNotes": {
+      "class": "voicing",
+      "names": [
+        "Vll"
+      ],
+      "desc": "()Z"
+    },
+    "voicing.legatoGlide": {
+      "class": "voicing",
+      "names": [
+        "PQ2"
+      ],
+      "desc": "()Z"
+    },
+    "voicing.monoMode": {
+      "class": "voicing",
+      "names": [
+        "rrw"
+      ],
+      "desc": "()Lyl3;"
+    },
+    "voicing.notePriority": {
+      "class": "voicing",
+      "names": [
+        "fzX"
+      ],
+      "desc": "()LMkb;"
+    },
+    "voicing.property": {
+      "class": "voicing",
+      "names": [
+        "FUU"
+      ],
+      "desc": "()Lcom/bitwig/ramona/core/Gvk;"
+    },
+    "voicing.retriggerMode": {
+      "class": "voicing",
+      "names": [
+        "mDb"
+      ],
+      "desc": "()LD3P;"
+    },
+    "voicing.setAllowOverlappingNotes": {
+      "class": "voicing",
+      "names": [
+        "Dmn"
+      ],
+      "desc": "(Z)V"
+    },
+    "voicing.setLegatoGlide": {
+      "class": "voicing",
+      "names": [
+        "VWV"
+      ],
+      "desc": "(Z)V"
+    },
+    "voicing.setMonoMode": {
+      "class": "voicing",
+      "names": [
+        "upb"
+      ],
+      "desc": "(Lyl3;)V"
+    },
+    "voicing.setNotePriority": {
+      "class": "voicing",
+      "names": [
+        "oUy"
+      ],
+      "desc": "(LMkb;)V"
+    },
+    "voicing.setRetriggerMode": {
+      "class": "voicing",
+      "names": [
+        "oUy"
+      ],
+      "desc": "(LD3P;)V"
+    },
+    "voicing.setStealSameKey": {
+      "class": "voicing",
+      "names": [
+        "hHo"
+      ],
+      "desc": "(Z)V"
+    },
+    "voicing.setVoiceStacking": {
+      "class": "voicing",
+      "names": [
+        "i3E"
+      ],
+      "desc": "(I)V"
+    },
+    "voicing.setVoices": {
+      "class": "voicing",
+      "names": [
+        "cAX"
+      ],
+      "desc": "(I)V"
+    },
+    "voicing.stealSameKey": {
+      "class": "voicing",
+      "names": [
+        "HS2"
+      ],
+      "desc": "()Z"
+    },
+    "voicing.voiceStacking": {
+      "class": "voicing",
+      "names": [
+        "t3"
+      ],
+      "desc": "()I"
+    },
+    "voicing.voices": {
+      "class": "voicing",
+      "names": [
+        "Qlb"
+      ],
+      "desc": "()I"
+    },
+    "host.instance": {
+      "class": "Gfi",
+      "names": [
+        "z31"
+      ],
+      "desc": "()Lcom/bitwig/flt/app/ZCd;",
+      "static": true
+    },
+    "host.isEventDispatchThread": {
+      "class": "Gfi",
+      "names": [
+        "isEventDispatchThread"
+      ],
+      "desc": "()Z"
+    },
+    "host.asyncExec": {
+      "class": "Gfi",
+      "names": [
+        "asyncExec"
+      ],
+      "desc": "(Ljava/lang/Runnable;)V"
+    },
+    "undo.start": {
+      "class": "Eke",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(Lcom/bitwig/ramona/core/hjh;Ljava/lang/String;)Z"
+    },
+    "undo.commit": {
+      "class": "Eke",
+      "names": [
+        "PDZ"
+      ],
+      "desc": "()Z"
+    },
+    "undo.listenerCtor": {
+      "class": "undo.listener",
+      "names": [
+        "<init>"
+      ],
+      "desc": "()V",
+      "constructor": true
+    },
+    "tempo.apply": {
+      "class": "B1h",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(Ljava/util/List;Ljsp;DZ)V",
+      "static": true
+    },
+    "notes.create": {
+      "class": "wH2",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(DD)LaGL;",
+      "static": true
+    },
+    "clip.cueTimeline": {
+      "steps": [
+        {
+          "class": "KTc",
+          "names": [
+            "gou"
+          ],
+          "desc": "()LgDX;"
+        }
+      ]
+    }
+  },
+  "tokenAliases": {
+    "cyG": {
+      "fDr": [
+        {
+          "name": "WPT",
+          "desc": "()LFvQ;"
+        }
+      ]
+    },
+    "mxy": {
+      "mCZ": [
+        {
+          "name": "MEj",
+          "desc": "()LcUG;"
+        }
+      ]
+    },
+    "pp": {
+      "eU_": [
+        {
+          "name": "sxw",
+          "desc": "()Ljava/util/List;"
+        }
+      ],
+      "v3W": [
+        {
+          "name": "sxw",
+          "desc": "(LRxc;I)V"
+        }
+      ]
+    },
+    "VFo": {
+      "d3I": [
+        {
+          "name": "PKS",
+          "desc": "()Lmhh;"
+        }
+      ],
+      "MYv": [
+        {
+          "name": "Nr",
+          "desc": "()LhqH;"
+        }
+      ],
+      "Tn": [
+        {
+          "name": "CKY",
+          "desc": "()LKoj;"
+        }
+      ],
+      "nCr": [
+        {
+          "name": "rTt",
+          "desc": "()D"
+        }
+      ],
+      "Rlz": [
+        {
+          "name": "nOX",
+          "desc": "()D"
+        }
+      ],
+      "JZG": [
+        {
+          "name": "xnp",
+          "desc": "()D"
+        }
+      ],
+      "vPP": [
+        {
+          "name": "dF_",
+          "desc": "()D"
+        }
+      ],
+      "Vk": [
+        {
+          "name": "nRx",
+          "desc": "()D"
+        }
+      ],
+      "rPn": [
+        {
+          "name": "dK_",
+          "desc": "()Ljava/lang/String;"
+        }
+      ],
+      "LQi": [
+        {
+          "name": "dK_",
+          "desc": "()Ljava/lang/String;"
+        }
+      ],
+      "CEy": [
+        {
+          "name": "Riv",
+          "desc": "()D"
+        }
+      ],
+      "gEc": [
+        {
+          "name": "g_",
+          "desc": "(Ljava/lang/String;)V"
+        }
+      ],
+      "FMm": [
+        {
+          "name": "Nr",
+          "desc": "(D)V"
+        }
+      ],
+      "Jfu": [
+        {
+          "name": "KvU",
+          "desc": "(D)V"
+        }
+      ],
+      "yFC": [
+        {
+          "name": "FUU",
+          "desc": "(Ljava/lang/Class;)Ljava/lang/Object;"
+        }
+      ]
+    },
+    "wH2": {
+      "rPn": [
+        {
+          "name": "dK_",
+          "desc": "()Ljava/lang/String;"
+        }
+      ],
+      "LQi": [
+        {
+          "name": "dK_",
+          "desc": "()Ljava/lang/String;"
+        }
+      ],
+      "vPP": [
+        {
+          "name": "dF_",
+          "desc": "()D"
+        }
+      ],
+      "Vk": [
+        {
+          "name": "nRx",
+          "desc": "()D"
+        }
+      ],
+      "MYv": [
+        {
+          "name": "LRS",
+          "desc": "()LeWX;"
+        }
+      ],
+      "Tn": [
+        {
+          "name": "CKY",
+          "desc": "()LKoj;"
+        }
+      ],
+      "nCr": [
+        {
+          "name": "rTt",
+          "desc": "()D"
+        }
+      ],
+      "Rlz": [
+        {
+          "name": "nOX",
+          "desc": "()D"
+        }
+      ],
+      "JZG": [
+        {
+          "name": "xnp",
+          "desc": "()D"
+        }
+      ],
+      "v3W": [
+        {
+          "name": "PDZ",
+          "desc": "(IIDDD)Ld2F;"
+        }
+      ],
+      "gEc": [
+        {
+          "name": "g_",
+          "desc": "(Ljava/lang/String;)V"
+        }
+      ],
+      "FMm": [
+        {
+          "name": "Nr",
+          "desc": "(D)V"
+        }
+      ],
+      "Jfu": [
+        {
+          "name": "KvU",
+          "desc": "(D)V"
+        }
+      ]
+    },
+    "yoJ": {
+      "nCr": [
+        {
+          "name": "rTt",
+          "desc": "()D"
+        }
+      ],
+      "JZG": [
+        {
+          "name": "xnp",
+          "desc": "()D"
+        }
+      ],
+      "v3W": [
+        {
+          "name": "PDZ",
+          "desc": "(D)V"
+        }
+      ],
+      "Jfu": [
+        {
+          "name": "KvU",
+          "desc": "(Z)V"
+        }
+      ],
+      "Qlh": [
+        {
+          "name": "DDn",
+          "desc": "()I"
+        }
+      ],
+      "vyf": [
+        {
+          "name": "sxw",
+          "desc": "()I"
+        }
+      ],
+      "iah": [
+        {
+          "name": "t3",
+          "desc": "()D"
+        }
+      ],
+      "OAi": [
+        {
+          "name": "c3L",
+          "desc": "()Z"
+        }
+      ],
+      "gEc": [
+        {
+          "name": "cyM",
+          "desc": "()D"
+        },
+        {
+          "name": "cyM",
+          "desc": "(D)V"
+        }
+      ]
+    },
+    "N2N": {
+      "iah": [
+        {
+          "name": "VWV",
+          "desc": "()Ljava/util/List;"
+        }
+      ]
+    },
+    "IOn": {
+      "GgA": [
+        {
+          "name": "ugg",
+          "desc": "()LTkn;"
+        }
+      ],
+      "mvt": [
+        {
+          "name": "Dmn",
+          "desc": "()Z"
+        }
+      ],
+      "vyf": [
+        {
+          "name": "sxw",
+          "desc": "(Z)V"
+        }
+      ],
+      "KIJ": [
+        {
+          "name": "mDb",
+          "desc": "()LAkP;"
+        }
+      ],
+      "Ii2": [
+        {
+          "name": "rnQ",
+          "desc": "()LOWO;"
+        }
+      ]
+    },
+    "caH": {
+      "FMm": [
+        {
+          "name": "Nr",
+          "desc": "(D)V"
+        }
+      ],
+      "Jfu": [
+        {
+          "name": "KvU",
+          "desc": "(D)V"
+        }
+      ],
+      "nCr": [
+        {
+          "name": "rTt",
+          "desc": "()D"
+        }
+      ],
+      "Rlz": [
+        {
+          "name": "nOX",
+          "desc": "()D"
+        }
+      ],
+      "JZG": [
+        {
+          "name": "xnp",
+          "desc": "()D"
+        }
+      ]
+    },
+    "sZm": {
+      "FMm": [
+        {
+          "name": "Nr",
+          "desc": "(D)V"
+        }
+      ]
+    },
+    "vCg": {
+      "FMm": [
+        {
+          "name": "Nr",
+          "desc": "(D)V"
+        }
+      ]
+    },
+    "QiB": {
+      "MYv": [
+        {
+          "name": "Nr",
+          "desc": "()Ljava/util/List;"
+        }
+      ]
+    },
+    "KFJ": {
+      "eU_": [
+        {
+          "name": "sxw",
+          "desc": "()Ljava/util/List;"
+        }
+      ]
+    },
+    "Wvq": {
+      "XPt": [
+        {
+          "name": "HS2",
+          "desc": "()Z"
+        }
+      ],
+      "gLC": [
+        {
+          "name": "sPF",
+          "desc": "()LKC3;"
+        }
+      ],
+      "JsS": [
+        {
+          "name": "Qlb",
+          "desc": "()Lu1;"
+        }
+      ],
+      "eLV": [
+        {
+          "name": "EKh",
+          "desc": "()LWkF;"
+        }
+      ],
+      "klT": [
+        {
+          "name": "aLZ",
+          "desc": "()Luxl;"
+        }
+      ],
+      "YkC": [
+        {
+          "name": "J3n",
+          "desc": "()Z"
+        }
+      ],
+      "Jfu": [
+        {
+          "name": "KvU",
+          "desc": "()D"
+        }
+      ],
+      "WRy": [
+        {
+          "name": "mDb",
+          "desc": "()I"
+        }
+      ],
+      "GgA": [
+        {
+          "name": "xbu",
+          "desc": "()LDUR;"
+        }
+      ],
+      "ZUJ": [
+        {
+          "name": "Cwy",
+          "desc": "(Z)V"
+        }
+      ],
+      "v3W": [
+        {
+          "name": "sxw",
+          "desc": "(Lmvd;)V"
+        },
+        {
+          "name": "sxw",
+          "desc": "(LKC3;)V"
+        },
+        {
+          "name": "sxw",
+          "desc": "(Lu1;)V"
+        },
+        {
+          "name": "sxw",
+          "desc": "(LWkF;)V"
+        },
+        {
+          "name": "sxw",
+          "desc": "(Luxl;)V"
+        },
+        {
+          "name": "PDZ",
+          "desc": "(I)V"
+        }
+      ],
+      "iah": [
+        {
+          "name": "VWV",
+          "desc": "(Z)V"
+        }
+      ],
+      "sJP": [
+        {
+          "name": "oUy",
+          "desc": "(D)V"
+        }
+      ],
+      "TaW": [
+        {
+          "name": "upb",
+          "desc": "(Z)V"
+        }
+      ],
+      "MZO": [
+        {
+          "name": "rrw",
+          "desc": "()Lcom/bitwig/ramona/core/jQN;"
+        }
+      ]
+    },
+    "qan": {
+      "Er2": [
+        {
+          "name": "Jib",
+          "desc": "()Lmvd;"
+        }
+      ],
+      "gGb": [
+        {
+          "name": "PL",
+          "desc": "()Lmvd;"
+        }
+      ],
+      "JLG": [
+        {
+          "name": "Dmn",
+          "desc": "()Z"
+        }
+      ],
+      "ztv": [
+        {
+          "name": "Ac",
+          "desc": "()Z"
+        }
+      ],
+      "JZG": [
+        {
+          "name": "xnp",
+          "desc": "()D"
+        }
+      ],
+      "nCr": [
+        {
+          "name": "rTt",
+          "desc": "()D"
+        }
+      ],
+      "KIJ": [
+        {
+          "name": "gCT",
+          "desc": "()D"
+        }
+      ],
+      "Ii2": [
+        {
+          "name": "Qlb",
+          "desc": "()D"
+        }
+      ],
+      "Rlz": [
+        {
+          "name": "nOX",
+          "desc": "()D"
+        }
+      ],
+      "n3U": [
+        {
+          "name": "bDu",
+          "desc": "()D"
+        }
+      ],
+      "hkj": [
+        {
+          "name": "HYB",
+          "desc": "()D"
+        }
+      ],
+      "Olf": [
+        {
+          "name": "GKD",
+          "desc": "()D"
+        }
+      ],
+      "ACR": [
+        {
+          "name": "beK",
+          "desc": "()D"
+        }
+      ],
+      "IQ": [
+        {
+          "name": "dmb",
+          "desc": "()D"
+        }
+      ],
+      "QK": [
+        {
+          "name": "wql",
+          "desc": "()D"
+        }
+      ],
+      "yFC": [
+        {
+          "name": "dO_",
+          "desc": "()D"
+        }
+      ],
+      "gEc": [
+        {
+          "name": "cyM",
+          "desc": "()D"
+        }
+      ],
+      "iah": [
+        {
+          "name": "t3",
+          "desc": "()LTRn;"
+        }
+      ],
+      "WJt": [
+        {
+          "name": "bF_",
+          "desc": "()LTRn;"
+        }
+      ],
+      "Jfu": [
+        {
+          "name": "KvU",
+          "desc": "()D"
+        },
+        {
+          "name": "KvU",
+          "desc": "(D)V"
+        }
+      ],
+      "ZUJ": [
+        {
+          "name": "byo",
+          "desc": "()D"
+        },
+        {
+          "name": "UL3",
+          "desc": "(D)V"
+        }
+      ],
+      "JKG": [
+        {
+          "name": "Skk",
+          "desc": "()D"
+        }
+      ],
+      "HwB": [
+        {
+          "name": "hti",
+          "desc": "()D"
+        }
+      ],
+      "gLC": [
+        {
+          "name": "sPF",
+          "desc": "()LdyH;"
+        }
+      ],
+      "HX": [
+        {
+          "name": "ZsA",
+          "desc": "()LuOQ;"
+        }
+      ],
+      "vPP": [
+        {
+          "name": "oFb",
+          "desc": "()Lcom/bitwig/flt/document/core/master/ZTR;"
+        }
+      ],
+      "FMm": [
+        {
+          "name": "Nr",
+          "desc": "(D)V"
+        }
+      ],
+      "b2x": [
+        {
+          "name": "G3A",
+          "desc": "(D)V"
+        }
+      ],
+      "hst": [
+        {
+          "name": "QOQ",
+          "desc": "(D)V"
+        }
+      ],
+      "vyf": [
+        {
+          "name": "sxw",
+          "desc": "(D)V"
+        },
+        {
+          "name": "sxw",
+          "desc": "(Lmvd;)V"
+        }
+      ],
+      "sJP": [
+        {
+          "name": "PDZ",
+          "desc": "(D)V"
+        }
+      ],
+      "v3W": [
+        {
+          "name": "PDZ",
+          "desc": "(LTRn;)V"
+        }
+      ],
+      "FLW": [
+        {
+          "name": "yla",
+          "desc": "(D)V"
+        }
+      ],
+      "caD": [
+        {
+          "name": "EcR",
+          "desc": "(D)V"
+        }
+      ],
+      "ycY": [
+        {
+          "name": "sPF",
+          "desc": "(D)V"
+        }
+      ]
+    },
+    "VMs": {
+      "d3I": [
+        {
+          "name": "PKS",
+          "desc": "()Lmhh;"
+        }
+      ],
+      "MYv": [
+        {
+          "name": "Nr",
+          "desc": "()LhqH;"
+        }
+      ],
+      "Tn": [
+        {
+          "name": "CKY",
+          "desc": "()LKoj;"
+        }
+      ],
+      "nCr": [
+        {
+          "name": "rTt",
+          "desc": "()D"
+        }
+      ],
+      "Rlz": [
+        {
+          "name": "nOX",
+          "desc": "()D"
+        }
+      ],
+      "JZG": [
+        {
+          "name": "xnp",
+          "desc": "()D"
+        }
+      ],
+      "vPP": [
+        {
+          "name": "dF_",
+          "desc": "()D"
+        }
+      ],
+      "Vk": [
+        {
+          "name": "nRx",
+          "desc": "()D"
+        }
+      ],
+      "rPn": [
+        {
+          "name": "dK_",
+          "desc": "()Ljava/lang/String;"
+        }
+      ],
+      "LQi": [
+        {
+          "name": "dK_",
+          "desc": "()Ljava/lang/String;"
+        }
+      ],
+      "CEy": [
+        {
+          "name": "Riv",
+          "desc": "()D"
+        }
+      ],
+      "gEc": [
+        {
+          "name": "g_",
+          "desc": "(Ljava/lang/String;)V"
+        }
+      ],
+      "FMm": [
+        {
+          "name": "Nr",
+          "desc": "(D)V"
+        }
+      ],
+      "Jfu": [
+        {
+          "name": "KvU",
+          "desc": "(D)V"
+        }
+      ],
+      "yFC": [
+        {
+          "name": "FUU",
+          "desc": "(Ljava/lang/Class;)Ljava/lang/Object;"
+        }
+      ]
+    },
+    "haH": {
+      "MYv": [
+        {
+          "name": "LRS",
+          "desc": "()LeWX;"
+        }
+      ],
+      "Tn": [
+        {
+          "name": "CKY",
+          "desc": "()LKoj;"
+        }
+      ],
+      "nCr": [
+        {
+          "name": "rTt",
+          "desc": "()D"
+        }
+      ],
+      "Rlz": [
+        {
+          "name": "nOX",
+          "desc": "()D"
+        }
+      ],
+      "JZG": [
+        {
+          "name": "xnp",
+          "desc": "()D"
+        }
+      ],
+      "v3W": [
+        {
+          "name": "PDZ",
+          "desc": "(IIDDD)Ld2F;"
+        }
+      ],
+      "gEc": [
+        {
+          "name": "g_",
+          "desc": "(Ljava/lang/String;)V"
+        }
+      ],
+      "FMm": [
+        {
+          "name": "Nr",
+          "desc": "(D)V"
+        }
+      ],
+      "Jfu": [
+        {
+          "name": "KvU",
+          "desc": "(D)V"
+        }
+      ]
+    },
+    "QWP": {
+      "GSO": [
+        {
+          "name": "BEU",
+          "desc": "()Ljava/io/File;"
+        }
+      ]
+    }
+  }
+}

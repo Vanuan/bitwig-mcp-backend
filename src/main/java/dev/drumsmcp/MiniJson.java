@@ -6,10 +6,10 @@ import java.util.List;
 import java.util.Map;
 
 /** Minimal JSON parser for clip spec files (objects, arrays, strings, numbers, booleans, null). */
-final class MiniJson {
+public final class MiniJson {
     private MiniJson() {}
 
-    static Object parse(String text) {
+    public static Object parse(String text) {
         Parser p = new Parser(text);
         p.skipWs();
         Object v = p.value();
@@ -19,34 +19,34 @@ final class MiniJson {
     }
 
     @SuppressWarnings("unchecked")
-    static Map<String, Object> asObject(Object o) {
+    public static Map<String, Object> asObject(Object o) {
         if (o instanceof Map<?, ?> m) return (Map<String, Object>) m;
         throw new IllegalArgumentException("expected JSON object");
     }
 
     @SuppressWarnings("unchecked")
-    static List<Object> asList(Object o) {
+    public static List<Object> asList(Object o) {
         if (o instanceof List<?> l) return (List<Object>) l;
         throw new IllegalArgumentException("expected JSON array");
     }
 
-    static String asString(Object o, String def) {
+    public static String asString(Object o, String def) {
         return o == null ? def : String.valueOf(o);
     }
 
-    static double asDouble(Object o, double def) {
+    public static double asDouble(Object o, double def) {
         if (o == null) return def;
         if (o instanceof Number n) return n.doubleValue();
         return Double.parseDouble(String.valueOf(o).trim());
     }
 
-    static int asInt(Object o, int def) {
+    public static int asInt(Object o, int def) {
         if (o == null) return def;
         if (o instanceof Number n) return n.intValue();
         return (int) Math.round(Double.parseDouble(String.valueOf(o).trim()));
     }
 
-    static boolean asBool(Object o, boolean def) {
+    public static boolean asBool(Object o, boolean def) {
         if (o == null) return def;
         if (o instanceof Boolean b) return b;
         String s = String.valueOf(o).trim();
