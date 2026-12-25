@@ -1,81 +1,244 @@
 {
   "profileId": "bitwig-5.2",
-  "hostProducts": ["Bitwig Studio"],
-  "hostVersions": ["5.2"],
+  "hostProducts": [
+    "Bitwig Studio"
+  ],
+  "hostVersions": [
+    "5.2"
+  ],
   "apiVersionMin": 18,
   "apiVersionMax": 19,
   "classes": {
-    "Eke": { "names": ["com.bitwig.ramona.core.Eke"] },
-    "zab": { "names": ["com.bitwig.ramona.core.zab"] },
-    "e1r": { "names": ["e1r"] },
-    "bNp": { "names": ["bNp"] },
-    "B1h": { "names": ["B1h"] },
-    "KFJ": { "names": ["KFJ"] },
-    "wH2": { "names": ["wH2"] },
-    "Gfi": { "names": ["com.bitwig.flt.app.GFi"] },
-    "TEy": { "names": ["com.bitwig.flt.document.core.iface.TEy"] },
-    "ApiTrack": { "names": ["com.bitwig.flt.document.api.document.ApiTrack"] },
-    "cyG": { "names": ["cyG"] },
-    "xNw": { "names": ["xNw"] },
-    "tMn": { "names": ["tMn"] },
-    "LPO": { "names": ["LPO"] },
-    "Zco": { "names": ["Zco"] },
-    "j1w": { "names": ["j1w"] },
-    "FhA": { "names": ["FhA"] },
-    "Zt": { "names": ["Zt"] },
-    "knS": { "names": ["knS"] },
-    "IOn": { "names": ["IOn"] }
+    "Eke": {
+      "names": [
+        "com.bitwig.ramona.core.Eke"
+      ]
+    },
+    "zab": {
+      "names": [
+        "com.bitwig.ramona.core.zab"
+      ]
+    },
+    "e1r": {
+      "names": [
+        "e1r"
+      ]
+    },
+    "bNp": {
+      "names": [
+        "bNp"
+      ]
+    },
+    "B1h": {
+      "names": [
+        "B1h"
+      ]
+    },
+    "KFJ": {
+      "names": [
+        "KFJ"
+      ]
+    },
+    "wH2": {
+      "names": [
+        "wH2"
+      ]
+    },
+    "Gfi": {
+      "names": [
+        "com.bitwig.flt.app.GFi"
+      ]
+    },
+    "TEy": {
+      "names": [
+        "com.bitwig.flt.document.core.iface.TEy"
+      ]
+    },
+    "ApiTrack": {
+      "names": [
+        "com.bitwig.flt.document.api.document.ApiTrack"
+      ]
+    },
+    "cyG": {
+      "names": [
+        "cyG"
+      ]
+    },
+    "xNw": {
+      "names": [
+        "xNw"
+      ]
+    },
+    "tMn": {
+      "names": [
+        "tMn"
+      ]
+    },
+    "LPO": {
+      "names": [
+        "LPO"
+      ]
+    },
+    "Zco": {
+      "names": [
+        "Zco"
+      ]
+    },
+    "j1w": {
+      "names": [
+        "j1w"
+      ]
+    },
+    "FhA": {
+      "names": [
+        "FhA"
+      ]
+    },
+    "Zt": {
+      "names": [
+        "Zt"
+      ]
+    },
+    "knS": {
+      "names": [
+        "knS"
+      ]
+    },
+    "IOn": {
+      "names": [
+        "IOn"
+      ]
+    },
+    "track.groupOps": {
+      "names": [
+        "BKs"
+      ]
+    },
+    "track.trackGroup": {
+      "names": [
+        "com.bitwig.flt.document.core.master.uJw"
+      ]
+    },
+    "track.base": {
+      "names": [
+        "com.bitwig.flt.document.core.master.lmq"
+      ]
+    }
   },
   "methods": {
     "host.instance": {
       "class": "Gfi",
-      "names": ["ZUz"],
+      "names": [
+        "ZUz"
+      ],
       "desc": "()Lcom/bitwig/flt/app/GFi;",
       "static": true
     },
     "host.isEventDispatchThread": {
       "class": "Gfi",
-      "names": ["isEventDispatchThread"],
+      "names": [
+        "isEventDispatchThread"
+      ],
       "desc": "()Z"
     },
     "host.asyncExec": {
       "class": "Gfi",
-      "names": ["asyncExec"],
+      "names": [
+        "asyncExec"
+      ],
       "desc": "(Ljava/lang/Runnable;)V"
     },
     "undo.start": {
       "class": "Eke",
-      "names": ["vyf"],
+      "names": [
+        "vyf"
+      ],
       "desc": "(Lcom/bitwig/ramona/core/zab;Ljava/lang/String;)Z"
     },
     "undo.commit": {
       "class": "Eke",
-      "names": ["v3W"],
+      "names": [
+        "v3W"
+      ],
       "desc": "()Z"
     },
     "undo.listenerCtor": {
       "class": "bNp",
-      "names": ["<init>"],
+      "names": [
+        "<init>"
+      ],
       "desc": "(Le1r;)V",
       "constructor": true
     },
     "tempo.apply": {
       "class": "B1h",
-      "names": ["vyf"],
+      "names": [
+        "vyf"
+      ],
       "desc": "(Ljava/util/List;LKFJ;DZ)V",
       "static": true
     },
     "notes.create": {
       "class": "wH2",
-      "names": ["vyf"],
+      "names": [
+        "vyf"
+      ],
       "desc": "(DD)LwH2;",
       "static": true
     },
     "clip.cueTimeline": {
       "steps": [
-        { "class": "Zt", "names": ["Tn"], "desc": "()LknS;" },
-        { "class": "knS", "names": ["Tn"], "desc": "()LIOn;" }
+        {
+          "class": "Zt",
+          "names": [
+            "Tn"
+          ],
+          "desc": "()LknS;"
+        },
+        {
+          "class": "knS",
+          "names": [
+            "Tn"
+          ],
+          "desc": "()LIOn;"
+        }
       ]
+    },
+    "track.groupOps.instance": {
+      "class": "track.groupOps",
+      "names": [
+        "caD"
+      ],
+      "desc": "()LBKs;",
+      "static": true
+    },
+    "track.groupOps.group": {
+      "class": "track.groupOps",
+      "names": [
+        "c_"
+      ],
+      "desc": "(Ljava/util/List;)V"
+    },
+    "track.groupOps.ungroup": {
+      "class": "track.groupOps",
+      "names": [
+        "iah"
+      ],
+      "desc": "(Ljava/util/List;)V"
+    },
+    "track.parent": {
+      "class": "track.base",
+      "names": [
+        "TWQ"
+      ],
+      "desc": "()Lcom/bitwig/flt/document/core/master/uJw;"
+    },
+    "track.group.moveTracks": {
+      "class": "track.trackGroup",
+      "names": [
+        "vyf"
+      ],
+      "desc": "(Lcom/bitwig/flt/document/core/master/uJw;Ljava/util/List;II)V"
     }
   },
   "tokenAliases": {}

@@ -2358,6 +2358,11 @@
       "names": [
         "ZY"
       ]
+    },
+    "track.groupOps": {
+      "names": [
+        "qxd"
+      ]
     }
   },
   "methods": {
@@ -7058,6 +7063,42 @@
           "desc": "()LgDX;"
         }
       ]
+    },
+    "track.groupOps.instance": {
+      "class": "track.groupOps",
+      "names": [
+        "OsS"
+      ],
+      "desc": "()Lqxd;",
+      "static": true
+    },
+    "track.groupOps.group": {
+      "class": "track.groupOps",
+      "names": [
+        "hHo"
+      ],
+      "desc": "(Ljava/util/List;LHYf;)V"
+    },
+    "track.groupOps.ungroup": {
+      "class": "track.groupOps",
+      "names": [
+        "pHP"
+      ],
+      "desc": "(Ljava/util/List;LHYf;)V"
+    },
+    "track.parent": {
+      "class": "track.mixer",
+      "names": [
+        "gCR"
+      ],
+      "desc": "()Lcom/bitwig/flt/document/core/master/tTS;"
+    },
+    "track.group.moveTracks": {
+      "class": "track.root",
+      "names": [
+        "sxw"
+      ],
+      "desc": "(Lcom/bitwig/flt/document/core/master/tTS;Ljava/util/List;II)V"
     }
   },
   "tokenAliases": {

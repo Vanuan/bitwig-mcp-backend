@@ -39,6 +39,7 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -60,7 +61,7 @@ import java.util.function.Supplier;
  */
 public final class DrumsMCPExtension extends ControllerExtension {
     private static final int PORT = resolvePort();
-    private static final String BRIDGE_VERSION = "1.21.0";
+    private static final String BRIDGE_VERSION = "1.23.0";
 
     private static int resolvePort() {
         String value = System.getProperty("drumsmcp.port");
@@ -367,6 +368,9 @@ public final class DrumsMCPExtension extends ControllerExtension {
             server.createContext("/v1/track/duplicate", ex -> dispatch(ex, this::handleTrackDuplicate));
             server.createContext("/v1/track/delete", ex -> dispatch(ex, this::handleTrackDelete));
             server.createContext("/v1/track/state", ex -> dispatch(ex, this::handleTrackState));
+            server.createContext("/v1/track/group", ex -> dispatch(ex, this::handleTrackGroup));
+            server.createContext("/v1/track/ungroup", ex -> dispatch(ex, this::handleTrackUngroup));
+            server.createContext("/v1/track/move", ex -> dispatch(ex, this::handleTrackMove));
             server.createContext("/v1/track/drum-machine", ex -> dispatch(ex, this::handleTrackDrumMachine));
             server.createContext("/v1/track/device", ex -> dispatch(ex, this::handleTrackDevice));
             server.createContext("/v1/track/drum-pad/sample", ex -> dispatch(ex, this::handleDrumPadSample));
@@ -1144,6 +1148,26 @@ public final class DrumsMCPExtension extends ControllerExtension {
     // GET /v1/session
     // ------------------------------------------------------------------
 
+    private boolean trackGroupReflectionAvailable(ClassLoader loader) {
+        try {
+            return TrackGroupReflection.isAvailable(loader);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private int parentGroupIndex(Object trackTarget, Map<Object, Integer> targetToIndex) {
+        try {
+            if (trackTarget == null) return -1;
+            ClassLoader loader = host.getClass().getClassLoader();
+            Object parent = TrackGroupReflection.parentOf(trackTarget, loader);
+            Integer idx = parent == null ? null : targetToIndex.get(parent);
+            return idx == null ? -1 : idx;
+        } catch (Throwable ignored) {
+            return -1;
+        }
+    }
+
     private void handleSession(HttpExchange ex) throws Exception {
         if (!requireMethod(ex, "GET")) return;
         Resp r = callOnBitwig(p -> {
@@ -1154,6 +1178,23 @@ public final class DrumsMCPExtension extends ControllerExtension {
             sb.append(",\"tracks\":[");
             boolean firstTrack = true;
             List<String> occupied = new ArrayList<>();
+            ClassLoader loader = host.getClass().getClassLoader();
+            boolean groupInfo = trackGroupReflectionAvailable(loader);
+            IdentityHashMap<Object, Integer> targetToIndex = new IdentityHashMap<>();
+            if (groupInfo) {
+                for (int t = 0; t < TRACK_BANK_SIZE; t++) {
+                    Track track = (Track) trackBank.getItemAt(t);
+                    try {
+                        if (!track.exists().get()) continue;
+                    } catch (Throwable ignored) {
+                        continue;
+                    }
+                    Object target = AudioEventReflection.trackTarget(track);
+                    if (target != null) {
+                        targetToIndex.put(target, t);
+                    }
+                }
+            }
             for (int t = 0; t < TRACK_BANK_SIZE; t++) {
                 Track track = (Track) trackBank.getItemAt(t);
                 if (!track.exists().get()) continue;
@@ -1171,6 +1212,16 @@ public final class DrumsMCPExtension extends ControllerExtension {
                 }
                 if (!firstTrack) sb.append(',');
                 firstTrack = false;
+                int parentGroup = -1;
+                String parentGroupName = "";
+                if (groupInfo) {
+                    Object target = AudioEventReflection.trackTarget(track);
+                    parentGroup = parentGroupIndex(target, targetToIndex);
+                    if (parentGroup == t) parentGroup = -1;
+                    if (parentGroup >= 0) {
+                        parentGroupName = safeTrackName((Track) trackBank.getItemAt(parentGroup));
+                    }
+                }
                 sb.append("{\"index\":").append(t)
                         .append(",\"name\":").append(Json.quote(trackName))
                         .append(",\"type\":").append(Json.quote(track.trackType().get()))
@@ -1179,6 +1230,8 @@ public final class DrumsMCPExtension extends ControllerExtension {
                         .append(",\"solo\":").append(track.solo().get())
                         .append(",\"armed\":").append(track.arm().get())
                         .append(",\"volume\":").append(fmt(track.volume().value().get()))
+                        .append(",\"parentGroupIndex\":").append(parentGroup >= 0 ? String.valueOf(parentGroup) : "null")
+                        .append(",\"parentGroupName\":").append(parentGroup >= 0 ? Json.quote(parentGroupName) : "null")
                         .append('}');
 
                 ClipLauncherSlotBank slots = track.clipLauncherSlotBank();
@@ -1567,6 +1620,572 @@ public final class DrumsMCPExtension extends ControllerExtension {
                 p.fail(t);
             }
         }, 10000L);
+        respond(ex, r.status, r.body);
+    }
+
+    // ------------------------------------------------------------------
+    // POST /v1/track/group  (group selected tracks into a new group track)
+    // ------------------------------------------------------------------
+
+    private List<Object> trackTargetsByIdentity() {
+        List<Object> out = new ArrayList<>();
+        for (int i = 0; i < TRACK_BANK_SIZE; i++) {
+            Track t = (Track) trackBank.getItemAt(i);
+            try {
+                if (!t.exists().get()) continue;
+            } catch (Throwable ignored) {
+                continue;
+            }
+            out.add(AudioEventReflection.trackTarget(t));
+        }
+        return out;
+    }
+
+    private static boolean hasIdentity(List<Object> list, Object value) {
+        for (Object o : list) {
+            if (o == value) return true;
+        }
+        return false;
+    }
+
+    private static int indexByIdentity(List<Object> list, Object value) {
+        for (int i = 0; i < list.size(); i++) {
+            if (list.get(i) == value) return i;
+        }
+        return -1;
+    }
+
+    private int findNewGroupIndex(List<Object> beforeTargets) {
+        for (int i = 0; i < TRACK_BANK_SIZE; i++) {
+            Track t = (Track) trackBank.getItemAt(i);
+            try {
+                if (!t.exists().get()) continue;
+            } catch (Throwable ignored) {
+                continue;
+            }
+            if (!"Group".equalsIgnoreCase(safeTrackType(t))) continue;
+            Object target = AudioEventReflection.trackTarget(t);
+            if (target != null && !hasIdentity(beforeTargets, target)) return i;
+        }
+        return -1;
+    }
+
+    private List<Integer> resolveTrackSelection(Map<String, Object> req, Pending p) {
+        List<Integer> out = new ArrayList<>();
+        boolean hasIndexes = has(req, "trackIndexes");
+        boolean hasNames = has(req, "trackNames");
+        if (hasIndexes && hasNames) {
+            p.complete(400, err("bad_request", "pass either trackIndexes or trackNames, not both"));
+            return null;
+        }
+        if (hasIndexes) {
+            Object raw = req.get("trackIndexes");
+            if (!(raw instanceof List<?>)) {
+                p.complete(400, err("bad_request", "trackIndexes must be an array of track indices"));
+                return null;
+            }
+            for (Object o : (List<?>) raw) {
+                int idx = MiniJson.asInt(o, -1);
+                if (idx < 0 || idx >= TRACK_BANK_SIZE || !((Track) trackBank.getItemAt(idx)).exists().get()) {
+                    p.complete(404, err("track_not_found", "trackIndex " + idx + " not found"));
+                    return null;
+                }
+                if (out.contains(idx)) {
+                    p.complete(400, err("bad_request", "duplicate trackIndex " + idx));
+                    return null;
+                }
+                out.add(idx);
+            }
+        } else if (hasNames) {
+            Object raw = req.get("trackNames");
+            if (!(raw instanceof List<?>)) {
+                p.complete(400, err("bad_request", "trackNames must be an array of track names"));
+                return null;
+            }
+            for (Object o : (List<?>) raw) {
+                String name = String.valueOf(o);
+                int idx = resolveTrackIndexByName(name);
+                if (idx < 0) {
+                    p.complete(404, err("track_not_found", "trackName '" + name + "' not found"));
+                    return null;
+                }
+                if (out.contains(idx)) {
+                    p.complete(400, err("bad_request", "duplicate trackName '" + name + "'"));
+                    return null;
+                }
+                out.add(idx);
+            }
+        } else {
+            int idx = resolveTrackIndex(req);
+            if (idx < 0) {
+                p.complete(404, err("track_not_found", "trackName or trackIndex not found"));
+                return null;
+            }
+            out.add(idx);
+        }
+        return out;
+    }
+
+    private void handleTrackGroup(HttpExchange ex) throws Exception {
+        if (!requireMethod(ex, "POST")) return;
+        Map<String, Object> req = Params.requestMap(ex);
+        final String requestedName = str(req, "name", "").trim();
+        Resp r = callOnBitwig(p -> {
+            try {
+                ClassLoader loader = host.getClass().getClassLoader();
+                if (!TrackGroupReflection.isAvailable(loader)) {
+                    p.complete(501, err("reflection_unavailable", "track-group reflection is not mapped for the active host version/profile"));
+                    return;
+                }
+                List<Integer> indexes = resolveTrackSelection(req, p);
+                if (indexes == null) return;
+                if (indexes.isEmpty()) {
+                    p.complete(400, err("bad_request", "at least one track is required"));
+                    return;
+                }
+                List<Object> targets = new ArrayList<>();
+                List<String> sourceNames = new ArrayList<>();
+                for (int idx : indexes) {
+                    Track t = (Track) trackBank.getItemAt(idx);
+                    String type = safeTrackType(t);
+                    if ("Master".equalsIgnoreCase(type)) {
+                        p.complete(400, err("master_track_immutable", "the Master track cannot be grouped"));
+                        return;
+                    }
+                    Object target = AudioEventReflection.trackTarget(t);
+                    if (target == null) {
+                        p.complete(500, err("reflection_unavailable", "could not unwrap track target for track " + idx));
+                        return;
+                    }
+                    targets.add(target);
+                    sourceNames.add(safeTrackName(t));
+                }
+                Object commonParent = TrackGroupReflection.parentOf(targets.get(0), loader);
+                for (int i = 1; i < targets.size(); i++) {
+                    Object parent = TrackGroupReflection.parentOf(targets.get(i), loader);
+                    if (parent != commonParent) {
+                        p.complete(409, err("tracks_in_different_groups", "all tracks must share the same parent group"));
+                        return;
+                    }
+                }
+                List<Object> beforeTargets = trackTargetsByIdentity();
+                final int beforeCount = beforeTargets.size();
+                CompletableFuture<Void> op = new CompletableFuture<>();
+                try {
+                    AudioEventReflection.runOnDocumentThread(() -> {
+                        try {
+                            TrackGroupReflection.group(targets, loader);
+                            op.complete(null);
+                        } catch (Throwable t) {
+                            op.completeExceptionally(t);
+                        }
+                    });
+                } catch (Throwable t) {
+                    p.complete(501, err("reflection_unavailable", "could not schedule group operation: " + t.getMessage()));
+                    return;
+                }
+                long deadline = System.currentTimeMillis() + TRACK_OP_TIMEOUT_MS;
+                poll(p, deadline, op::isDone, 25L,
+                        () -> {
+                            if (op.isCompletedExceptionally()) {
+                                Throwable cause = null;
+                                try { op.get(); } catch (Throwable t) { cause = t.getCause() == null ? t : t.getCause(); }
+                                p.complete(500, err("group_failed", cause == null ? "group operation failed" : cause.getClass().getSimpleName() + ": " + cause.getMessage()));
+                                return;
+                            }
+                            long settleDeadline = System.currentTimeMillis() + TRACK_OP_TIMEOUT_MS;
+                            poll(p, settleDeadline,
+                                    () -> {
+                                        try {
+                                            if (trackSignatures().size() != beforeCount + 1) return false;
+                                            int gi = findNewGroupIndex(beforeTargets);
+                                            if (gi < 0) return false;
+                                            Object groupTarget = AudioEventReflection.trackTarget(trackBank.getItemAt(gi));
+                                            if (groupTarget == null) return false;
+                                            for (Object target : targets) {
+                                                if (TrackGroupReflection.parentOf(target, loader) != groupTarget) return false;
+                                            }
+                                            return true;
+                                        } catch (Throwable t) {
+                                            return false;
+                                        }
+                                    },
+                                    40L,
+                                    () -> completeTrackGrouped(p, beforeTargets, targets, sourceNames, beforeCount, requestedName, loader),
+                                    () -> {
+                                        try {
+                                            int gi = findNewGroupIndex(beforeTargets);
+                                            if (gi >= 0) completeTrackGrouped(p, beforeTargets, targets, sourceNames, beforeCount, requestedName, loader);
+                                            else p.complete(504, err("timeout", "group operation did not settle"));
+                                        } catch (Throwable t) {
+                                            p.fail(t);
+                                        }
+                                    });
+                        },
+                        () -> p.complete(504, err("timeout", "timed out waiting for group operation")));
+            } catch (Throwable t) {
+                p.fail(t);
+            }
+        }, 15000L);
+        respond(ex, r.status, r.body);
+    }
+
+    private void completeTrackGrouped(Pending p, List<Object> beforeTargets, List<Object> sourceTargets,
+                                      List<String> sourceNames, int beforeCount, String requestedName,
+                                      ClassLoader loader) {
+        try {
+            int gi = findNewGroupIndex(beforeTargets);
+            if (gi < 0) {
+                p.complete(500, err("group_failed", "track list changed but the new group track was not found"));
+                return;
+            }
+            Track group = (Track) trackBank.getItemAt(gi);
+            String actualName = safeTrackName(group);
+            if (!requestedName.isEmpty() && !requestedName.equals(actualName)) {
+                group.name().set(requestedName);
+                long deadline = System.currentTimeMillis() + 1500L;
+                poll(p, deadline,
+                        () -> requestedName.equals(safeTrackName((Track) trackBank.getItemAt(gi))),
+                        40L,
+                        () -> finishTrackGrouped(p, beforeTargets, sourceTargets, sourceNames, beforeCount, requestedName, loader),
+                        () -> finishTrackGrouped(p, beforeTargets, sourceTargets, sourceNames, beforeCount, requestedName, loader));
+                return;
+            }
+            finishTrackGrouped(p, beforeTargets, sourceTargets, sourceNames, beforeCount, requestedName, loader);
+        } catch (Throwable t) {
+            p.fail(t);
+        }
+    }
+
+    private void finishTrackGrouped(Pending p, List<Object> beforeTargets, List<Object> sourceTargets,
+                                    List<String> sourceNames, int beforeCount, String requestedName,
+                                    ClassLoader loader) {
+        try {
+            int gi = findNewGroupIndex(beforeTargets);
+            if (gi < 0) {
+                p.complete(500, err("group_failed", "track list changed but the new group track was not found"));
+                return;
+            }
+            Track group = (Track) trackBank.getItemAt(gi);
+            String groupName = safeTrackName(group);
+            Object groupTarget = AudioEventReflection.trackTarget(group);
+            List<Object> afterTargets = trackTargetsByIdentity();
+            boolean verified = groupTarget != null;
+            StringBuilder grouped = new StringBuilder("[");
+            boolean first = true;
+            for (int i = 0; i < sourceTargets.size(); i++) {
+                Object target = sourceTargets.get(i);
+                int idx = indexByIdentity(afterTargets, target);
+                if (!first) grouped.append(',');
+                first = false;
+                String nm = idx >= 0 ? safeTrackName((Track) trackBank.getItemAt(idx)) : sourceNames.get(i);
+                grouped.append("{\"index\":").append(idx)
+                        .append(",\"name\":").append(Json.quote(nm)).append('}');
+                if (idx < 0) {
+                    verified = false;
+                } else {
+                    try {
+                        if (TrackGroupReflection.parentOf(target, loader) != groupTarget) verified = false;
+                    } catch (Throwable t) {
+                        verified = false;
+                    }
+                }
+            }
+            grouped.append(']');
+            boolean nameApplied = requestedName.isEmpty() || requestedName.equals(groupName);
+            p.complete("{\"ok\":true"
+                    + ",\"group\":{\"index\":" + gi
+                    + ",\"name\":" + Json.quote(groupName)
+                    + ",\"type\":" + Json.quote(safeTrackType(group)) + "}"
+                    + ",\"requestedName\":" + Json.quote(requestedName)
+                    + ",\"nameApplied\":" + nameApplied
+                    + ",\"grouped\":" + grouped
+                    + ",\"trackCountBefore\":" + beforeCount
+                    + ",\"trackCountAfter\":" + afterTargets.size()
+                    + ",\"verified\":" + verified
+                    + "}");
+        } catch (Throwable t) {
+            p.fail(t);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // POST /v1/track/ungroup  (ungroup one group track)
+    // ------------------------------------------------------------------
+
+    private void handleTrackUngroup(HttpExchange ex) throws Exception {
+        if (!requireMethod(ex, "POST")) return;
+        Map<String, Object> req = Params.requestMap(ex);
+        Resp r = callOnBitwig(p -> {
+            try {
+                ClassLoader loader = host.getClass().getClassLoader();
+                if (!TrackGroupReflection.isAvailable(loader)) {
+                    p.complete(501, err("reflection_unavailable", "track-group reflection is not mapped for the active host version/profile"));
+                    return;
+                }
+                final int groupIdx = resolveTrackIndex(req);
+                if (groupIdx < 0) {
+                    p.complete(404, err("track_not_found", "trackName or trackIndex not found"));
+                    return;
+                }
+                Track group = (Track) trackBank.getItemAt(groupIdx);
+                if (!"Group".equalsIgnoreCase(safeTrackType(group))) {
+                    p.complete(400, err("not_group_track", "track " + groupIdx + " is not a Group track"));
+                    return;
+                }
+                Object groupTarget = AudioEventReflection.trackTarget(group);
+                if (groupTarget == null) {
+                    p.complete(500, err("reflection_unavailable", "could not unwrap group track target"));
+                    return;
+                }
+                final String groupName = safeTrackName(group);
+                final String groupType = safeTrackType(group);
+                List<Object> beforeTargets = trackTargetsByIdentity();
+                final int beforeCount = beforeTargets.size();
+                Object oldParent = TrackGroupReflection.parentOf(groupTarget, loader);
+                List<Object> childTargets = new ArrayList<>();
+                for (Object t : beforeTargets) {
+                    if (t == null || t == groupTarget) continue;
+                    try {
+                        if (TrackGroupReflection.parentOf(t, loader) == groupTarget) childTargets.add(t);
+                    } catch (Throwable ignored) {
+                        // best effort
+                    }
+                }
+                CompletableFuture<Void> op = new CompletableFuture<>();
+                try {
+                    final List<Object> groupTargets = List.of(groupTarget);
+                    AudioEventReflection.runOnDocumentThread(() -> {
+                        try {
+                            TrackGroupReflection.ungroup(groupTargets, loader);
+                            op.complete(null);
+                        } catch (Throwable t) {
+                            op.completeExceptionally(t);
+                        }
+                    });
+                } catch (Throwable t) {
+                    p.complete(501, err("reflection_unavailable", "could not schedule ungroup operation: " + t.getMessage()));
+                    return;
+                }
+                long deadline = System.currentTimeMillis() + TRACK_OP_TIMEOUT_MS;
+                poll(p, deadline, op::isDone, 25L,
+                        () -> {
+                            if (op.isCompletedExceptionally()) {
+                                Throwable cause = null;
+                                try { op.get(); } catch (Throwable t) { cause = t.getCause() == null ? t : t.getCause(); }
+                                p.complete(500, err("ungroup_failed", cause == null ? "ungroup operation failed" : cause.getClass().getSimpleName() + ": " + cause.getMessage()));
+                                return;
+                            }
+                            long settleDeadline = System.currentTimeMillis() + TRACK_OP_TIMEOUT_MS;
+                            poll(p, settleDeadline,
+                                    () -> {
+                                        try {
+                                            List<Object> afterTargets = trackTargetsByIdentity();
+                                            if (afterTargets.size() != beforeCount - 1) return false;
+                                            if (hasIdentity(afterTargets, groupTarget)) return false;
+                                            for (Object child : childTargets) {
+                                                if (!hasIdentity(afterTargets, child)) return false;
+                                                if (TrackGroupReflection.parentOf(child, loader) != oldParent) return false;
+                                            }
+                                            return true;
+                                        } catch (Throwable t) {
+                                            return false;
+                                        }
+                                    },
+                                    40L,
+                                    () -> completeTrackUngrouped(p, groupIdx, groupName, groupType, childTargets, beforeCount, loader),
+                                    () -> completeTrackUngrouped(p, groupIdx, groupName, groupType, childTargets, beforeCount, loader));
+                        },
+                        () -> p.complete(504, err("timeout", "timed out waiting for ungroup operation")));
+            } catch (Throwable t) {
+                p.fail(t);
+            }
+        }, 15000L);
+        respond(ex, r.status, r.body);
+    }
+
+    private void completeTrackUngrouped(Pending p, int groupIdx, String groupName, String groupType,
+                                        List<Object> childTargets, int beforeCount, ClassLoader loader) {
+        try {
+            List<Object> afterTargets = trackTargetsByIdentity();
+            boolean verified = afterTargets.size() == beforeCount - 1;
+            StringBuilder children = new StringBuilder("[");
+            boolean first = true;
+            for (Object child : childTargets) {
+                int idx = indexByIdentity(afterTargets, child);
+                if (idx < 0) {
+                    verified = false;
+                    continue;
+                }
+                if (!first) children.append(',');
+                first = false;
+                children.append("{\"index\":").append(idx)
+                        .append(",\"name\":").append(Json.quote(safeTrackName((Track) trackBank.getItemAt(idx)))).append('}');
+                try {
+                    Object parent = TrackGroupReflection.parentOf(child, loader);
+                    if (parent == null) verified = false;
+                } catch (Throwable t) {
+                    verified = false;
+                }
+            }
+            children.append(']');
+            p.complete("{\"ok\":true"
+                    + ",\"ungrouped\":{\"index\":" + groupIdx
+                    + ",\"name\":" + Json.quote(groupName)
+                    + ",\"type\":" + Json.quote(groupType) + "}"
+                    + ",\"children\":" + children
+                    + ",\"trackCountBefore\":" + beforeCount
+                    + ",\"trackCountAfter\":" + afterTargets.size()
+                    + ",\"verified\":" + verified
+                    + "}");
+        } catch (Throwable t) {
+            p.fail(t);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // POST /v1/track/move  (move one track into an existing group track)
+    // ------------------------------------------------------------------
+
+    private void handleTrackMove(HttpExchange ex) throws Exception {
+        if (!requireMethod(ex, "POST")) return;
+        Map<String, Object> req = Params.requestMap(ex);
+        Resp r = callOnBitwig(p -> {
+            try {
+                ClassLoader loader = host.getClass().getClassLoader();
+                if (!TrackGroupReflection.isAvailable(loader)) {
+                    p.complete(501, err("reflection_unavailable", "track-group reflection is not mapped for the active host version/profile"));
+                    return;
+                }
+                final int sourceIdx = resolveTrackIndex(req);
+                if (sourceIdx < 0) {
+                    p.complete(404, err("track_not_found", "trackName or trackIndex not found"));
+                    return;
+                }
+                int targetIdxResolved = -1;
+                if (has(req, "targetGroupIndex") || has(req, "targetGroupName")) {
+                    Map<String, Object> targetReq = new LinkedHashMap<>();
+                    if (has(req, "targetGroupIndex")) targetReq.put("trackIndex", req.get("targetGroupIndex"));
+                    if (has(req, "targetGroupName")) targetReq.put("trackName", req.get("targetGroupName"));
+                    targetIdxResolved = resolveTrackIndex(targetReq);
+                }
+                final int targetIdx = targetIdxResolved;
+                if (targetIdx < 0) {
+                    p.complete(404, err("group_not_found", "targetGroupIndex or targetGroupName not found"));
+                    return;
+                }
+                if (targetIdx == sourceIdx) {
+                    p.complete(400, err("bad_request", "cannot move a track into itself"));
+                    return;
+                }
+                Track source = (Track) trackBank.getItemAt(sourceIdx);
+                Track targetGroup = (Track) trackBank.getItemAt(targetIdx);
+                if ("Master".equalsIgnoreCase(safeTrackType(source))) {
+                    p.complete(400, err("master_track_immutable", "the Master track cannot be moved"));
+                    return;
+                }
+                if (!"Group".equalsIgnoreCase(safeTrackType(targetGroup))) {
+                    p.complete(400, err("not_group_track", "target track " + targetIdx + " is not a Group track"));
+                    return;
+                }
+                Object sourceTarget = AudioEventReflection.trackTarget(source);
+                Object targetTarget = AudioEventReflection.trackTarget(targetGroup);
+                if (sourceTarget == null || targetTarget == null) {
+                    p.complete(500, err("reflection_unavailable", "could not unwrap track targets"));
+                    return;
+                }
+                // Reject moving a group into itself or one of its descendants.
+                Object cursor = targetTarget;
+                for (int guard = 0; cursor != null && guard < 64; guard++) {
+                    if (cursor == sourceTarget) {
+                        p.complete(409, err("group_cycle", "cannot move a group into itself or one of its descendants"));
+                        return;
+                    }
+                    cursor = TrackGroupReflection.parentOf(cursor, loader);
+                }
+                Object sourceParent = TrackGroupReflection.parentOf(sourceTarget, loader);
+                if (sourceParent == targetTarget) {
+                    p.complete(409, err("already_in_group", "track is already in the target group"));
+                    return;
+                }
+                List<Object> beforeTargets = trackTargetsByIdentity();
+                int mainIndexResolved = 0;
+                for (Object t : beforeTargets) {
+                    if (t == null || t == targetTarget) continue;
+                    try {
+                        if (TrackGroupReflection.parentOf(t, loader) == targetTarget) mainIndexResolved++;
+                    } catch (Throwable ignored) {
+                        // best effort
+                    }
+                }
+                final int mainIndex = mainIndexResolved;
+                final int beforeCount = beforeTargets.size();
+                final String sourceName = safeTrackName(source);
+                final String targetName = safeTrackName(targetGroup);
+                final List<Object> movedTargets = List.of(sourceTarget);
+                CompletableFuture<Void> op = new CompletableFuture<>();
+                try {
+                    AudioEventReflection.runOnDocumentThread(() -> {
+                        try {
+                            TrackGroupReflection.move(movedTargets, sourceParent, targetTarget, mainIndex, 0, loader);
+                            op.complete(null);
+                        } catch (Throwable t) {
+                            op.completeExceptionally(t);
+                        }
+                    });
+                } catch (Throwable t) {
+                    p.complete(501, err("reflection_unavailable", "could not schedule move operation: " + t.getMessage()));
+                    return;
+                }
+                long deadline = System.currentTimeMillis() + TRACK_OP_TIMEOUT_MS;
+                poll(p, deadline, op::isDone, 25L,
+                        () -> {
+                            if (op.isCompletedExceptionally()) {
+                                Throwable cause = null;
+                                try { op.get(); } catch (Throwable t) { cause = t.getCause() == null ? t : t.getCause(); }
+                                p.complete(500, err("move_failed", cause == null ? "move operation failed" : cause.getClass().getSimpleName() + ": " + cause.getMessage()));
+                                return;
+                            }
+                            long settleDeadline = System.currentTimeMillis() + TRACK_OP_TIMEOUT_MS;
+                            poll(p, settleDeadline,
+                                    () -> {
+                                        try {
+                                            if (trackSignatures().size() != beforeCount) return false;
+                                            return TrackGroupReflection.parentOf(sourceTarget, loader) == targetTarget;
+                                        } catch (Throwable t) {
+                                            return false;
+                                        }
+                                    },
+                                    40L,
+                                    () -> {
+                                        try {
+                                            List<Object> afterTargets = trackTargetsByIdentity();
+                                            int newSourceIdx = indexByIdentity(afterTargets, sourceTarget);
+                                            int newGroupIdx = indexByIdentity(afterTargets, targetTarget);
+                                            if (newGroupIdx < 0) newGroupIdx = targetIdx;
+                                            boolean verified = newSourceIdx >= 0
+                                                    && TrackGroupReflection.parentOf(sourceTarget, loader) == targetTarget;
+                                            p.complete("{\"ok\":true"
+                                                    + ",\"moved\":{\"fromIndex\":" + sourceIdx
+                                                    + ",\"name\":" + Json.quote(sourceName)
+                                                    + ",\"index\":" + newSourceIdx + "}"
+                                                    + ",\"group\":{\"index\":" + newGroupIdx
+                                                    + ",\"name\":" + Json.quote(targetName)
+                                                    + ",\"type\":\"Group\"}"
+                                                    + ",\"trackCount\":" + afterTargets.size()
+                                                    + ",\"verified\":" + verified
+                                                    + "}");
+                                        } catch (Throwable t) {
+                                            p.fail(t);
+                                        }
+                                    },
+                                    () -> p.complete(504, err("timeout", "move operation did not settle")));
+                        },
+                        () -> p.complete(504, err("timeout", "timed out waiting for move operation")));
+            } catch (Throwable t) {
+                p.fail(t);
+            }
+        }, 15000L);
         respond(ex, r.status, r.body);
     }
 
@@ -4842,11 +5461,13 @@ public final class DrumsMCPExtension extends ControllerExtension {
                     "module-grid reflection is not mapped for the active host version/profile"));
             return;
         }
-        final int padKey = integer(req, "padKey", -1);
-        if (padKey < 0 || padKey >= CLIP_GRID_HEIGHT) {
+        final boolean hasPadKey = req.containsKey("padKey");
+        final int padKey = hasPadKey ? integer(req, "padKey", -1) : -1;
+        if (hasPadKey && (padKey < 0 || padKey >= CLIP_GRID_HEIGHT)) {
             respond(ex, 400, err("bad_request", "padKey must be 0.." + (CLIP_GRID_HEIGHT - 1)));
             return;
         }
+        final boolean regularTarget = !hasPadKey;
         final int deviceIndex = integer(req, "deviceIndex", 0);
         final String moduleFilter = str(req, "module", "").trim();
         final String action = "GET".equalsIgnoreCase(method) ? "inspect" : str(req, "action", "inspect").trim();
@@ -4869,6 +5490,22 @@ public final class DrumsMCPExtension extends ControllerExtension {
                 p.complete(404, err("track_not_found", "trackName or trackIndex not found"));
                 return;
             }
+            if (regularTarget) {
+                // Regular track device target (e.g. Poly Grid on an Instrument track).
+                try {
+                    Object target = resolveReflectionDeviceTarget(req, p);
+                    if (target == null) return;
+                    refreshGridGuards();
+                    String deviceName = str(req, "deviceName", "").trim();
+                    final String guardKey = trackIdx + ":device:" + deviceName + "#" + deviceIndex;
+                    dispatchGridAction(p, req, target, guardKey, action, moduleFilter, x, y,
+                            fromIndex, toIndex, fromPort, toPort, moduleIndex, param, setterHint,
+                            normalized, voicesArg, trueMonoArg, value);
+                } catch (Throwable t) {
+                    p.fail(t);
+                }
+                return;
+            }
             withDrumDevice(trackIdx, p, () -> {
                 try {
                     DeviceBank db = padKey < kitPadDeviceBanks.length ? kitPadDeviceBanks[padKey] : null;
@@ -4888,151 +5525,162 @@ public final class DrumsMCPExtension extends ControllerExtension {
                     }
                     refreshGridGuards();
                     final String guardKey = trackIdx + ":" + padKey + ":" + deviceIndex;
-                    final boolean isWriteAction = "add_module".equals(action) || "move_module".equals(action)
-                            || "connect".equals(action)
-                            || "disconnect".equals(action) || "set_param".equals(action)
-                            || "set_curve".equals(action) || "set_setting".equals(action);
-                    final boolean isReadAction = "inspect".equals(action) || "probe_parent".equals(action);
-                    if (gridQuarantineKeys.contains(guardKey)) {
-                        p.complete(409, err("grid_quarantined",
-                                "a previous grid mutation on this pad failed or timed out; reload the project without saving (or restore backup) before further grid operations"));
-                        return;
-                    }
-                    if (isReadAction && gridMutatedKeys.contains(guardKey)) {
-                        p.complete(409, err("grid_dirty",
-                                "grid has unsaved in-session mutations; save the project (or reload it) before inspecting. Inspecting a dirty grid can corrupt Bitwig's save serialization"));
-                        return;
-                    }
-                    if ("inspect".equals(action)) {
-                        onDocument(p, 12000L, () -> ModuleGridReflection.inspect(target, moduleFilter));
-                    } else if ("probe_parent".equals(action)) {
-                        onDocument(p, 12000L, () -> ModuleGridReflection.probeParents(target));
-                    } else if ("adopt_module".equals(action)) {
-                        p.complete(410, err("deprecated_action",
-                                "adopt_module is deprecated and unsafe; modules must be added with the loader+place path (add_module)"));
-                        return;
-                    } else if ("add_module".equals(action)) {
-                        String modulePath = str(req, "path", "").trim();
-                        if (modulePath.isEmpty()) {
-                            String moduleName = str(req, "moduleName", "").trim();
-                            if (moduleName.isEmpty()) {
-                                p.complete(400, err("bad_request", "path or moduleName is required"));
-                                return;
-                            }
-                            if (!moduleName.endsWith(".bwmodule")) moduleName = moduleName + ".bwmodule";
-                            modulePath = "/opt/bitwig-studio/Library/modules/" + moduleName;
-                        }
-                        final java.io.File moduleFile = new java.io.File(modulePath);
-                        if (!moduleFile.isFile() || !modulePath.endsWith(".bwmodule")) {
-                            p.complete(400, err("bad_request", "module file not found or not a .bwmodule: " + modulePath));
-                            return;
-                        }
-                        final String finalPath = moduleFile.getAbsolutePath();
-                        final java.util.concurrent.CompletableFuture<Object> done = new java.util.concurrent.CompletableFuture<>();
-                        try {
-                            AudioEventReflection.runOnDocumentThread(
-                                    () -> ModuleGridReflection.startAddModule(target, finalPath, x, y, done));
-                        } catch (Throwable t) {
-                            gridQuarantineKeys.add(guardKey);
-                            p.complete(500, err("internal_error", t.getClass().getSimpleName() + ": " + t.getMessage()));
-                            return;
-                        }
-                        long deadline = System.currentTimeMillis() + 8000L;
-                        poll(p, deadline, done::isDone, 50L,
-                                () -> {
-                                    try {
-                                        Object res = done.get();
-                                        gridMutatedKeys.add(guardKey);
-                                        p.complete(200, "{\"ok\":true,\"added\":true,\"detail\":" + Json.quote(String.valueOf(res)) + "}");
-                                    } catch (Throwable t) {
-                                        gridQuarantineKeys.add(guardKey);
-                                        Throwable c = t.getCause() == null ? t : t.getCause();
-                                        p.complete(500, err("add_failed", c.getClass().getSimpleName() + ": " + c.getMessage()));
-                                    }
-                                },
-                                () -> {
-                                    gridQuarantineKeys.add(guardKey);
-                                    p.complete(504, err("timeout", "timed out adding module; grid quarantined until reload"));
-                                });
-                    } else if ("connect".equals(action)) {
-                        if (fromIndex < 0 || toIndex < 0 || fromPort.isEmpty() || toPort.isEmpty()) {
-                            p.complete(400, err("bad_request", "fromIndex, fromPort, toIndex, toPort are required"));
-                            return;
-                        }
-                        final boolean replace = bool(req, "replace", false);
-                        onGridDocument(p, 12000L, guardKey, true,
-                                () -> ModuleGridReflection.connect(target, fromIndex, fromPort, toIndex, toPort, replace));
-                    } else if ("disconnect".equals(action)) {
-                        if (moduleIndex < 0 || toPort.isEmpty()) {
-                            p.complete(400, err("bad_request", "moduleIndex and toPort are required"));
-                            return;
-                        }
-                        onGridDocument(p, 12000L, guardKey, true,
-                                () -> ModuleGridReflection.disconnect(target, moduleIndex, toPort));
-                    } else if ("move_module".equals(action)) {
-                        if (moduleIndex < 0) {
-                            p.complete(400, err("bad_request", "moduleIndex is required"));
-                            return;
-                        }
-                        onGridDocument(p, 12000L, guardKey, true,
-                                () -> ModuleGridReflection.moveModule(target, moduleIndex, x, y));
-                    } else if ("set_param".equals(action)) {
-                        if (moduleIndex < 0 || param.isEmpty()) {
-                            p.complete(400, err("bad_request", "moduleIndex and param are required"));
-                            return;
-                        }
-                        if (value == null) {
-                            p.complete(400, err("bad_request", "value is required"));
-                            return;
-                        }
-                        onGridDocument(p, 12000L, guardKey, true,
-                                () -> ModuleGridReflection.setParam(target, moduleIndex, param, value, setterHint, normalized));
-                    } else if ("set_setting".equals(action)) {
-                        if (voicesArg == null && trueMonoArg == null) {
-                            p.complete(400, err("bad_request", "voices and/or trueMono required"));
-                            return;
-                        }
-                        onGridDocument(p, 12000L, guardKey, true,
-                                () -> ModuleGridReflection.setDeviceSetting(target, voicesArg, trueMonoArg));
-                    } else if ("set_curve".equals(action)) {
-                        Object pts = req.get("points");
-                        if (moduleIndex < 0 || !(pts instanceof List<?>)) {
-                            p.complete(400, err("bad_request", "moduleIndex and points array are required"));
-                            return;
-                        }
-                        final List<?> ptsList = (List<?>) pts;
-                        if (ptsList.isEmpty() || ptsList.size() > 256) {
-                            p.complete(400, err("bad_request", "points must contain 1..256 entries"));
-                            return;
-                        }
-                        for (Object o : ptsList) {
-                            if (!(o instanceof Map<?, ?> m)) {
-                                p.complete(400, err("bad_request", "each point must be an object {x,y[,curve]}"));
-                                return;
-                            }
-                            Object px = m.get("x");
-                            Object py = m.get("y");
-                            if (!(px instanceof Number nx) || !(py instanceof Number ny)
-                                    || Double.isNaN(nx.doubleValue()) || Double.isNaN(ny.doubleValue())
-                                    || Double.isInfinite(nx.doubleValue()) || Double.isInfinite(ny.doubleValue())
-                                    || nx.doubleValue() < 0.0 || nx.doubleValue() > 1.0
-                                    || ny.doubleValue() < 0.0 || ny.doubleValue() > 1.0) {
-                                p.complete(400, err("bad_request", "point x/y must be finite numbers in 0..1"));
-                                return;
-                            }
-                        }
-                        final String curveParam = param.isEmpty() ? "CURVE" : param;
-                        onGridDocument(p, 12000L, guardKey, true,
-                                () -> ModuleGridReflection.setCurve(target, moduleIndex, curveParam, ptsList));
-                    } else {
-                        p.complete(400, err("bad_request", "unknown action: " + action));
-                    }
+                    dispatchGridAction(p, req, target, guardKey, action, moduleFilter, x, y,
+                            fromIndex, toIndex, fromPort, toPort, moduleIndex, param, setterHint,
+                            normalized, voicesArg, trueMonoArg, value);
                 } catch (Throwable t) {
                     p.fail(t);
                 }
             });
         }, 25000L);
         respond(ex, r.status, r.body);
+    }
+
+    private void dispatchGridAction(Pending p, Map<String, Object> req, Object target, String guardKey,
+                                    String action, String moduleFilter, int x, int y,
+                                    int fromIndex, int toIndex, String fromPort, String toPort,
+                                    int moduleIndex, String param, String setterHint,
+                                    boolean normalized, Integer voicesArg, Boolean trueMonoArg,
+                                    Object value) {
+        final boolean isWriteAction = "add_module".equals(action) || "move_module".equals(action)
+                || "connect".equals(action)
+                || "disconnect".equals(action) || "set_param".equals(action)
+                || "set_curve".equals(action) || "set_setting".equals(action);
+        final boolean isReadAction = "inspect".equals(action) || "probe_parent".equals(action);
+        if (gridQuarantineKeys.contains(guardKey)) {
+            p.complete(409, err("grid_quarantined",
+                    "a previous grid mutation on this pad failed or timed out; reload the project without saving (or restore backup) before further grid operations"));
+            return;
+        }
+        if (isReadAction && gridMutatedKeys.contains(guardKey)) {
+            p.complete(409, err("grid_dirty",
+                    "grid has unsaved in-session mutations; save the project (or reload it) before inspecting. Inspecting a dirty grid can corrupt Bitwig's save serialization"));
+            return;
+        }
+        if ("inspect".equals(action)) {
+            onDocument(p, 12000L, () -> ModuleGridReflection.inspect(target, moduleFilter));
+        } else if ("probe_parent".equals(action)) {
+            onDocument(p, 12000L, () -> ModuleGridReflection.probeParents(target));
+        } else if ("adopt_module".equals(action)) {
+            p.complete(410, err("deprecated_action",
+                    "adopt_module is deprecated and unsafe; modules must be added with the loader+place path (add_module)"));
+            return;
+        } else if ("add_module".equals(action)) {
+            String modulePath = str(req, "path", "").trim();
+            if (modulePath.isEmpty()) {
+                String moduleName = str(req, "moduleName", "").trim();
+                if (moduleName.isEmpty()) {
+                    p.complete(400, err("bad_request", "path or moduleName is required"));
+                    return;
+                }
+                if (!moduleName.endsWith(".bwmodule")) moduleName = moduleName + ".bwmodule";
+                modulePath = "/opt/bitwig-studio/Library/modules/" + moduleName;
+            }
+            final java.io.File moduleFile = new java.io.File(modulePath);
+            if (!moduleFile.isFile() || !modulePath.endsWith(".bwmodule")) {
+                p.complete(400, err("bad_request", "module file not found or not a .bwmodule: " + modulePath));
+                return;
+            }
+            final String finalPath = moduleFile.getAbsolutePath();
+            final java.util.concurrent.CompletableFuture<Object> done = new java.util.concurrent.CompletableFuture<>();
+            try {
+                AudioEventReflection.runOnDocumentThread(
+                        () -> ModuleGridReflection.startAddModule(target, finalPath, x, y, done));
+            } catch (Throwable t) {
+                gridQuarantineKeys.add(guardKey);
+                p.complete(500, err("internal_error", t.getClass().getSimpleName() + ": " + t.getMessage()));
+                return;
+            }
+            long deadline = System.currentTimeMillis() + 8000L;
+            poll(p, deadline, done::isDone, 50L,
+                    () -> {
+                        try {
+                            Object res = done.get();
+                            gridMutatedKeys.add(guardKey);
+                            p.complete(200, "{\"ok\":true,\"added\":true,\"detail\":" + Json.quote(String.valueOf(res)) + "}");
+                        } catch (Throwable t) {
+                            gridQuarantineKeys.add(guardKey);
+                            Throwable c = t.getCause() == null ? t : t.getCause();
+                            p.complete(500, err("add_failed", c.getClass().getSimpleName() + ": " + c.getMessage()));
+                        }
+                    },
+                    () -> {
+                        gridQuarantineKeys.add(guardKey);
+                        p.complete(504, err("timeout", "timed out adding module; grid quarantined until reload"));
+                    });
+        } else if ("connect".equals(action)) {
+            if (fromIndex < 0 || toIndex < 0 || fromPort.isEmpty() || toPort.isEmpty()) {
+                p.complete(400, err("bad_request", "fromIndex, fromPort, toIndex, toPort are required"));
+                return;
+            }
+            final boolean replace = bool(req, "replace", false);
+            onGridDocument(p, 12000L, guardKey, true,
+                    () -> ModuleGridReflection.connect(target, fromIndex, fromPort, toIndex, toPort, replace));
+        } else if ("disconnect".equals(action)) {
+            if (moduleIndex < 0 || toPort.isEmpty()) {
+                p.complete(400, err("bad_request", "moduleIndex and toPort are required"));
+                return;
+            }
+            onGridDocument(p, 12000L, guardKey, true,
+                    () -> ModuleGridReflection.disconnect(target, moduleIndex, toPort));
+        } else if ("move_module".equals(action)) {
+            if (moduleIndex < 0) {
+                p.complete(400, err("bad_request", "moduleIndex is required"));
+                return;
+            }
+            onGridDocument(p, 12000L, guardKey, true,
+                    () -> ModuleGridReflection.moveModule(target, moduleIndex, x, y));
+        } else if ("set_param".equals(action)) {
+            if (moduleIndex < 0 || param.isEmpty()) {
+                p.complete(400, err("bad_request", "moduleIndex and param are required"));
+                return;
+            }
+            if (value == null) {
+                p.complete(400, err("bad_request", "value is required"));
+                return;
+            }
+            onGridDocument(p, 12000L, guardKey, true,
+                    () -> ModuleGridReflection.setParam(target, moduleIndex, param, value, setterHint, normalized));
+        } else if ("set_setting".equals(action)) {
+            if (voicesArg == null && trueMonoArg == null) {
+                p.complete(400, err("bad_request", "voices and/or trueMono required"));
+                return;
+            }
+            onGridDocument(p, 12000L, guardKey, true,
+                    () -> ModuleGridReflection.setDeviceSetting(target, voicesArg, trueMonoArg));
+        } else if ("set_curve".equals(action)) {
+            Object pts = req.get("points");
+            if (moduleIndex < 0 || !(pts instanceof List<?>)) {
+                p.complete(400, err("bad_request", "moduleIndex and points array are required"));
+                return;
+            }
+            final List<?> ptsList = (List<?>) pts;
+            if (ptsList.isEmpty() || ptsList.size() > 256) {
+                p.complete(400, err("bad_request", "points must contain 1..256 entries"));
+                return;
+            }
+            for (Object o : ptsList) {
+                if (!(o instanceof Map<?, ?> m)) {
+                    p.complete(400, err("bad_request", "each point must be an object {x,y[,curve]}"));
+                    return;
+                }
+                Object px = m.get("x");
+                Object py = m.get("y");
+                if (!(px instanceof Number nx) || !(py instanceof Number ny)
+                        || Double.isNaN(nx.doubleValue()) || Double.isNaN(ny.doubleValue())
+                        || Double.isInfinite(nx.doubleValue()) || Double.isInfinite(ny.doubleValue())
+                        || nx.doubleValue() < 0.0 || nx.doubleValue() > 1.0
+                        || ny.doubleValue() < 0.0 || ny.doubleValue() > 1.0) {
+                    p.complete(400, err("bad_request", "point x/y must be finite numbers in 0..1"));
+                    return;
+                }
+            }
+            final String curveParam = param.isEmpty() ? "CURVE" : param;
+            onGridDocument(p, 12000L, guardKey, true,
+                    () -> ModuleGridReflection.setCurve(target, moduleIndex, curveParam, ptsList));
+        } else {
+            p.complete(400, err("bad_request", "unknown action: " + action));
+        }
     }
 
     // ------------------------------------------------------------------
