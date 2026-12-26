@@ -149,7 +149,7 @@ public final class BitwigMCPExtension extends ControllerExtension {
     // points after reload) can lead Bitwig's save serializer to crash with an
     // HMn.caD NullPointerException. Track mutated/quarantined grid targets and
     // clear them only when the project is saved/reloaded (isModified == false)
-    // or switched. See docs/spikes/grid-module-reflection-5.2.md.
+    // or switched. See docs/explanation/spikes/grid-module-reflection-5.2.md.
     private final java.util.Set<String> gridMutatedKeys = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private final java.util.Set<String> gridQuarantineKeys = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private volatile String gridGuardProject = null;
