@@ -1,6 +1,8 @@
 package dev.drumsmcp;
 
 import com.bitwig.extension.controller.ControllerExtension;
+import com.bitwig.extension.controller.api.Action;
+import com.bitwig.extension.controller.api.ActionCategory;
 import com.bitwig.extension.controller.api.Application;
 import com.bitwig.extension.controller.api.Channel;
 import com.bitwig.extension.controller.api.Clip;
@@ -13,6 +15,8 @@ import com.bitwig.extension.controller.api.CursorRemoteControlsPage;
 import com.bitwig.extension.controller.api.CursorTrack;
 import com.bitwig.extension.controller.api.Device;
 import com.bitwig.extension.controller.api.DeviceBank;
+import com.bitwig.extension.controller.api.DeviceLayer;
+import com.bitwig.extension.controller.api.DeviceLayerBank;
 import com.bitwig.extension.controller.api.DrumPad;
 import com.bitwig.extension.controller.api.DrumPadBank;
 import com.bitwig.extension.controller.api.InsertionPoint;
@@ -24,6 +28,7 @@ import com.bitwig.extension.controller.api.Project;
 import com.bitwig.extension.controller.api.RemoteControl;
 import com.bitwig.extension.controller.api.Scene;
 import com.bitwig.extension.controller.api.SceneBank;
+import com.bitwig.extension.controller.api.SettableBooleanValue;
 import com.bitwig.extension.controller.api.Track;
 import com.bitwig.extension.controller.api.TrackBank;
 import com.bitwig.extension.controller.api.Transport;
@@ -31,6 +36,7 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import dev.drumsmcp.reflect.HostGate;
 import dev.drumsmcp.reflect.HostProfile;
+import dev.drumsmcp.reflect.UndoTransaction;
 
 import java.io.File;
 import java.io.IOException;
@@ -61,7 +67,7 @@ import java.util.function.Supplier;
  */
 public final class DrumsMCPExtension extends ControllerExtension {
     private static final int PORT = resolvePort();
-    private static final String BRIDGE_VERSION = "1.24.0";
+    private static final String BRIDGE_VERSION = "1.26.1";
 
     private static int resolvePort() {
         String value = System.getProperty("drumsmcp.port");
@@ -90,14 +96,26 @@ public final class DrumsMCPExtension extends ControllerExtension {
     private static final int MAX_PAD_PARAMS = 64;
     private static final String DRUM_MACHINE_DEVICE_ID = "8ea97e45-0255-40fd-bc7e-94419741e9d1";
     private static final long TRACK_OP_TIMEOUT_MS = 5000L;
+    private static final int FLAT_BANK_SIZE = 32;
+    private static final int LAYER_BANK_SIZE = 4;
+    private static final int BASS_LAYER_TRACK_INDEX = 5;
+    private static final int BASS_LAYER_DEVICE_INDEX = 0;
 
     private final ControllerHost host;
     private TrackBank trackBank;
     private DeviceBank[] trackDeviceBanks;
+    private TrackBank flatTrackBank;
+    private DeviceBank[] flatDeviceBanks;
+    private TrackBank bassGroupChildBank;
+    private DeviceBank[] bassGroupChildDeviceBanks;
+    private DeviceLayerBank bassLayerBank;
+    private DeviceBank[] bassLayerDeviceBanks;
+    private String bassLayerInitError;
     private SceneBank sceneBank;
     private Transport transport;
     private Application application;
     private Project project;
+    private Action[] appActions;
     // --- Poly Grid safety guards -------------------------------------
     // Empirically, inspecting a grid after in-session mutation (or even at some
     // points after reload) can lead Bitwig's save serializer to crash with an
@@ -248,6 +266,16 @@ public final class DrumsMCPExtension extends ControllerExtension {
             scene.name().markInterested();
         }
 
+        initFlatBank();
+        initBassGroupChildren();
+        initBassLayers();
+        try {
+            appActions = application.getActions();
+        } catch (Throwable t) {
+            appActions = null;
+            log("DrumsMCP: app actions unavailable: " + t);
+        }
+
         // Kit introspection proxies (must be created + marked interested during init()).
         kitTrack = host.createCursorTrack("DRUMSMCP_KIT_TRACK", "DrumsMCP kit track", 0, 0, false);
         kitTrack.name().markInterested();
@@ -394,11 +422,130 @@ public final class DrumsMCPExtension extends ControllerExtension {
             server.createContext("/v1/scene", ex -> dispatch(ex, this::handleScene));
             server.createContext("/v1/devices", ex -> dispatch(ex, this::handleDevices));
             server.createContext("/v1/device/param", ex -> dispatch(ex, this::handleDeviceParam));
+            server.createContext("/v1/device/delete", ex -> dispatch(ex, this::handleDeviceDelete));
+            server.createContext("/v1/flat/tracks", ex -> dispatch(ex, this::handleFlatTracks));
+            server.createContext("/v1/group/children", ex -> dispatch(ex, this::handleGroupChildren));
+            server.createContext("/v1/device/layers", ex -> dispatch(ex, this::handleDeviceLayers));
+            server.createContext("/v1/device/layer/add", ex -> dispatch(ex, this::handleLayerAdd));
+            server.createContext("/v1/device/layer/state", ex -> dispatch(ex, this::handleLayerState));
+            server.createContext("/v1/device/layer/device", ex -> dispatch(ex, this::handleLayerDevice));
+            server.createContext("/v1/device/layer/param", ex -> dispatch(ex, this::handleLayerParam));
+            server.createContext("/v1/device/layer/automation", ex -> dispatch(ex, this::handleLayerAutomation));
+            server.createContext("/v1/app/actions", ex -> dispatch(ex, this::handleAppActions));
             server.start();
             log("DrumsMCP: v" + BRIDGE_VERSION + " listening on 127.0.0.1:" + PORT);
         } catch (Throwable t) {
             log("DrumsMCP: failed to start HTTP server: " + t);
             stopHttpServer();
+        }
+    }
+
+    /** Flat bank spanning every nested track, including children hidden inside group tracks. */
+    private void initFlatBank() {
+        flatTrackBank = host.createTrackBank(FLAT_BANK_SIZE, 0, 0, true);
+        flatDeviceBanks = new DeviceBank[FLAT_BANK_SIZE];
+        for (int t = 0; t < FLAT_BANK_SIZE; t++) {
+            Track track = (Track) flatTrackBank.getItemAt(t);
+            track.name().markInterested();
+            track.position().markInterested();
+            track.exists().markInterested();
+            track.trackType().markInterested();
+            track.mute().markInterested();
+            track.solo().markInterested();
+            track.arm().markInterested();
+            track.volume().value().markInterested();
+            track.volume().displayedValue().markInterested();
+            track.pan().value().markInterested();
+            track.pan().displayedValue().markInterested();
+            DeviceBank db = track.createDeviceBank(DEVICE_BANK_SIZE);
+            flatDeviceBanks[t] = db;
+            for (int d = 0; d < db.getSizeOfBank(); d++) {
+                Device dev = (Device) db.getItemAt(d);
+                dev.exists().markInterested();
+                dev.hasDrumPads().markInterested();
+                dev.name().markInterested();
+                dev.presetName().markInterested();
+                dev.position().markInterested();
+                dev.isEnabled().markInterested();
+                dev.deviceType().markInterested();
+            }
+        }
+    }
+
+    /** Child track bank for the Bass group (Track 4); reveals tracks hidden inside the group. */
+    private void initBassGroupChildren() {
+        try {
+            Track group = (Track) trackBank.getItemAt(4);
+            bassGroupChildBank = group.createTrackBank(8, 0, 0, true);
+            bassGroupChildDeviceBanks = new DeviceBank[8];
+            for (int t = 0; t < 8; t++) {
+                Track track = (Track) bassGroupChildBank.getItemAt(t);
+                track.name().markInterested();
+                track.position().markInterested();
+                track.exists().markInterested();
+                track.trackType().markInterested();
+                track.mute().markInterested();
+                track.solo().markInterested();
+                track.arm().markInterested();
+                track.volume().value().markInterested();
+                track.volume().displayedValue().markInterested();
+                track.pan().value().markInterested();
+                track.pan().displayedValue().markInterested();
+                DeviceBank db = track.createDeviceBank(DEVICE_BANK_SIZE);
+                bassGroupChildDeviceBanks[t] = db;
+                for (int d = 0; d < db.getSizeOfBank(); d++) {
+                    Device dev = (Device) db.getItemAt(d);
+                    dev.exists().markInterested();
+                    dev.hasDrumPads().markInterested();
+                    dev.name().markInterested();
+                    dev.presetName().markInterested();
+                    dev.position().markInterested();
+                    dev.isEnabled().markInterested();
+                    dev.deviceType().markInterested();
+                    dev.hasLayers().markInterested();
+                }
+            }
+            log("DrumsMCP: bass group child bank initialized");
+        } catch (Throwable t) {
+            bassGroupChildBank = null;
+            bassGroupChildDeviceBanks = null;
+            log("DrumsMCP: bass group child bank init skipped: " + t);
+        }
+    }
+
+    /** Layer proxies for the Instrument Layer on Track 5 (Bass); created lazily at init when present. */
+    private void initBassLayers() {
+        try {
+            Device bassDevice = (Device) trackDeviceBanks[BASS_LAYER_TRACK_INDEX].getItemAt(BASS_LAYER_DEVICE_INDEX);
+            bassLayerBank = bassDevice.createLayerBank(LAYER_BANK_SIZE);
+            bassLayerDeviceBanks = new DeviceBank[LAYER_BANK_SIZE];
+            for (int li = 0; li < LAYER_BANK_SIZE; li++) {
+                DeviceLayer layer = bassLayer(li);
+                layer.exists().markInterested();
+                layer.name().markInterested();
+                layer.volume().value().markInterested();
+                layer.volume().displayedValue().markInterested();
+                layer.mute().markInterested();
+                layer.solo().markInterested();
+                DeviceBank db = layer.createDeviceBank(DEVICE_BANK_SIZE);
+                bassLayerDeviceBanks[li] = db;
+                for (int d = 0; d < db.getSizeOfBank(); d++) {
+                    Device dev = (Device) db.getItemAt(d);
+                    dev.exists().markInterested();
+                    dev.hasDrumPads().markInterested();
+                    dev.name().markInterested();
+                    dev.presetName().markInterested();
+                    dev.position().markInterested();
+                    dev.isEnabled().markInterested();
+                    dev.deviceType().markInterested();
+                }
+            }
+            log("DrumsMCP: bass layer bank initialized");
+        } catch (Throwable t) {
+            bassLayerBank = null;
+            bassLayerDeviceBanks = null;
+            bassLayerInitError = t.getClass().getName() + ": " + t.getMessage();
+            log("DrumsMCP: bass layer bank init skipped: " + t);
         }
     }
 
@@ -6140,19 +6287,41 @@ public final class DrumsMCPExtension extends ControllerExtension {
             return;
         }
         final boolean includeEvents = bool(req, "includeEvents", false);
-        final boolean filterTrack = has(req, "trackName") || has(req, "trackIndex") || has(req, "track");
+        final boolean filterFlat = has(req, "flatIndex") || has(req, "flatName");
+        final boolean filterGroupChild = has(req, "groupChildIndex") || has(req, "groupChildName");
+        final boolean filterTrack = filterFlat || filterGroupChild || has(req, "trackName") || has(req, "trackIndex") || has(req, "track");
         Resp r = callOnBitwig(p -> {
             try {
                 List<AudioEventReflection.TrackRef> tracks = new ArrayList<>();
                 if (filterTrack) {
-                    int trackIdx = resolveTrackIndex(req);
-                    if (trackIdx < 0) {
-                        p.complete(404, err("track_not_found", "trackName or trackIndex not found"));
-                        return;
+                    if (filterGroupChild) {
+                        int childIdx = resolveGroupChildIndex(req);
+                        if (childIdx < 0 || bassGroupChildBank == null) {
+                            p.complete(404, err("track_not_found", "groupChildIndex or groupChildName not found"));
+                            return;
+                        }
+                        Track track = (Track) bassGroupChildBank.getItemAt(childIdx);
+                        tracks.add(new AudioEventReflection.TrackRef(childIdx, safeTrackName(track),
+                                AudioEventReflection.trackTarget(track)));
+                    } else if (filterFlat) {
+                        int flatIdx = resolveFlatTrackIndex(req);
+                        if (flatIdx < 0) {
+                            p.complete(404, err("track_not_found", "flatIndex or flatName not found"));
+                            return;
+                        }
+                        Track track = (Track) flatTrackBank.getItemAt(flatIdx);
+                        tracks.add(new AudioEventReflection.TrackRef(flatIdx, safeTrackName(track),
+                                AudioEventReflection.trackTarget(track)));
+                    } else {
+                        int trackIdx = resolveTrackIndex(req);
+                        if (trackIdx < 0) {
+                            p.complete(404, err("track_not_found", "trackName or trackIndex not found"));
+                            return;
+                        }
+                        Track track = (Track) trackBank.getItemAt(trackIdx);
+                        tracks.add(new AudioEventReflection.TrackRef(trackIdx, track.name().get(),
+                                AudioEventReflection.trackTarget(track)));
                     }
-                    Track track = (Track) trackBank.getItemAt(trackIdx);
-                    tracks.add(new AudioEventReflection.TrackRef(trackIdx, track.name().get(),
-                            AudioEventReflection.trackTarget(track)));
                 } else {
                     for (int t = 0; t < TRACK_BANK_SIZE; t++) {
                         Track track = (Track) trackBank.getItemAt(t);
@@ -6189,27 +6358,46 @@ public final class DrumsMCPExtension extends ControllerExtension {
                     p.complete(404, err("track_not_found", "trackName or trackIndex not found"));
                     return;
                 }
-                int slotIndex = integer(req, "slot", -1);
-                if (slotIndex < 0) {
-                    p.complete(400, err("bad_request", "slot is required"));
-                    return;
-                }
+                boolean useSourceChild = has(req, "sourceGroupChildIndex") || has(req, "sourceGroupChildName");
                 Track targetTrack = (Track) trackBank.getItemAt(trackIdx);
-                ClipLauncherSlotBank slots = targetTrack.clipLauncherSlotBank();
-                if (slotIndex >= slots.getSizeOfBank()) {
-                    p.complete(400, err("invalid_slot", "slot must be 0.." + (slots.getSizeOfBank() - 1)));
-                    return;
-                }
-                ClipLauncherSlot slot = (ClipLauncherSlot) slots.getItemAt(slotIndex);
-                if (!slot.hasContent().get()) {
-                    p.complete(404, err("no_clip", "slot " + slotIndex + " has no clip on '"
-                            + targetTrack.name().get() + "'"));
-                    return;
-                }
                 Object trackTarget = AudioEventReflection.trackTarget(targetTrack);
                 String trackName = targetTrack.name().get();
-                AudioEventReflection.Target target = new AudioEventReflection.Target(
-                        slot, arrangerClip, false, null, -1);
+                AudioEventReflection.Target target;
+                if (useSourceChild) {
+                    int childIdx = resolveGroupChildIndex(req);
+                    if (childIdx < 0 || bassGroupChildBank == null) {
+                        p.complete(404, err("track_not_found", "sourceGroupChildIndex or sourceGroupChildName not found"));
+                        return;
+                    }
+                    Track srcTrack = (Track) bassGroupChildBank.getItemAt(childIdx);
+                    Object srcTarget = AudioEventReflection.trackTarget(srcTrack);
+                    if (srcTarget == null) {
+                        p.complete(500, err("reflection_error", "source group child track has no internal target"));
+                        return;
+                    }
+                    int srcClipIdx = integer(req, "sourceClipIndex", 0);
+                    target = new AudioEventReflection.Target(
+                            null, arrangerClip, false, srcTarget, srcClipIdx);
+                } else {
+                    int slotIndex = integer(req, "slot", -1);
+                    if (slotIndex < 0) {
+                        p.complete(400, err("bad_request", "slot is required"));
+                        return;
+                    }
+                    ClipLauncherSlotBank slots = targetTrack.clipLauncherSlotBank();
+                    if (slotIndex >= slots.getSizeOfBank()) {
+                        p.complete(400, err("invalid_slot", "slot must be 0.." + (slots.getSizeOfBank() - 1)));
+                        return;
+                    }
+                    ClipLauncherSlot slot = (ClipLauncherSlot) slots.getItemAt(slotIndex);
+                    if (!slot.hasContent().get()) {
+                        p.complete(404, err("no_clip", "slot " + slotIndex + " has no clip on '"
+                                + targetTrack.name().get() + "'"));
+                        return;
+                    }
+                    target = new AudioEventReflection.Target(
+                            slot, arrangerClip, false, null, -1);
+                }
                 onDocument(p, 12000L,
                         () -> AudioEventReflection.executeOfflinePrint(
                                 host, target, trackTarget, trackIdx, trackName, apply, req));
@@ -6218,6 +6406,1215 @@ public final class DrumsMCPExtension extends ControllerExtension {
             }
         }, 15000L);
         respond(ex, r.status, r.body);
+    }
+
+    // ------------------------------------------------------------------
+    // Flat (all nested) tracks, device delete, device layers, app actions
+    // ------------------------------------------------------------------
+
+    private int resolveGroupChildIndex(Map<String, Object> req) {
+        if (bassGroupChildBank == null) return -1;
+        String idxKey = has(req, "groupChildIndex") ? "groupChildIndex"
+                : (has(req, "copyFromGroupChildIndex") ? "copyFromGroupChildIndex"
+                : (has(req, "sourceGroupChildIndex") ? "sourceGroupChildIndex" : null));
+        if (idxKey != null) {
+            int idx = integer(req, idxKey, -1);
+            if (idx >= 0 && idx < bassGroupChildBank.getSizeOfBank()) {
+                Track t = (Track) bassGroupChildBank.getItemAt(idx);
+                try {
+                    if (t.exists().get()) return idx;
+                } catch (Throwable ignored) {
+                    // continue
+                }
+            }
+            return -1;
+        }
+        String nameKey = has(req, "groupChildName") ? "groupChildName"
+                : (has(req, "copyFromGroupChildName") ? "copyFromGroupChildName"
+                : (has(req, "sourceGroupChildName") ? "sourceGroupChildName" : null));
+        String name = nameKey == null ? "" : str(req, nameKey, "");
+        if (!name.isEmpty()) {
+            for (int i = 0; i < bassGroupChildBank.getSizeOfBank(); i++) {
+                Track t = (Track) bassGroupChildBank.getItemAt(i);
+                try {
+                    if (t.exists().get() && name.equalsIgnoreCase(t.name().get())) return i;
+                } catch (Throwable ignored) {
+                    // continue
+                }
+            }
+        }
+        return -1;
+    }
+
+    private int resolveFlatTrackIndex(Map<String, Object> req) {
+        if (has(req, "flatIndex")) {
+            int idx = integer(req, "flatIndex", -1);
+            if (idx >= 0 && idx < FLAT_BANK_SIZE) {
+                Track t = (Track) flatTrackBank.getItemAt(idx);
+                try {
+                    if (t.exists().get()) return idx;
+                } catch (Throwable ignored) {
+                    // continue
+                }
+            }
+            return -1;
+        }
+        String name = str(req, "flatName", "");
+        if (!name.isEmpty()) {
+            for (int i = 0; i < FLAT_BANK_SIZE; i++) {
+                Track t = (Track) flatTrackBank.getItemAt(i);
+                try {
+                    if (t.exists().get() && name.equalsIgnoreCase(t.name().get())) return i;
+                } catch (Throwable ignored) {
+                    // continue
+                }
+            }
+        }
+        return -1;
+    }
+
+    private int countDevices(DeviceBank db) {
+        if (db == null) return 0;
+        int count = 0;
+        for (int d = 0; d < db.getSizeOfBank(); d++) {
+            Device dev = (Device) db.getItemAt(d);
+            try {
+                if (dev.exists().get()) count++;
+            } catch (Throwable ignored) {
+                // continue
+            }
+        }
+        return count;
+    }
+
+    private String devicesArrayJson(DeviceBank db) {
+        StringBuilder sb = new StringBuilder("[");
+        boolean first = true;
+        if (db != null) {
+            for (int d = 0; d < db.getSizeOfBank(); d++) {
+                Device dev = (Device) db.getItemAt(d);
+                try {
+                    if (!dev.exists().get()) continue;
+                } catch (Throwable ignored) {
+                    continue;
+                }
+                String name = safeDevName(dev);
+                String type = deviceTypeString(dev);
+                String preset = "";
+                try {
+                    String pn = dev.presetName().get();
+                    preset = pn == null ? "" : pn;
+                } catch (Throwable ignored) {
+                    // best effort
+                }
+                boolean enabled = false;
+                try {
+                    enabled = dev.isEnabled().get();
+                } catch (Throwable ignored) {
+                    // best effort
+                }
+                boolean hasLayers = false;
+                try {
+                    hasLayers = dev.hasLayers().get();
+                } catch (Throwable ignored) {
+                    // best effort
+                }
+                if (!first) sb.append(',');
+                first = false;
+                sb.append("{\"index\":").append(d)
+                        .append(",\"name\":").append(Json.quote(name))
+                        .append(",\"preset\":").append(Json.quote(preset))
+                        .append(",\"type\":").append(Json.quote(type))
+                        .append(",\"category\":").append(Json.quote(deviceCategory(dev, type)))
+                        .append(",\"enabled\":").append(enabled)
+                        .append(",\"hasLayers\":").append(hasLayers)
+                        .append('}');
+            }
+        }
+        sb.append(']');
+        return sb.toString();
+    }
+
+    private void handleFlatTracks(HttpExchange ex) throws Exception {
+        if (!requireMethod(ex, "GET")) return;
+        Resp r = callOnBitwig(p -> {
+            try {
+                IdentityHashMap<Object, Integer> targetToIndex = new IdentityHashMap<>();
+                for (int t = 0; t < FLAT_BANK_SIZE; t++) {
+                    Track track = (Track) flatTrackBank.getItemAt(t);
+                    try {
+                        if (!track.exists().get()) continue;
+                    } catch (Throwable ignored) {
+                        continue;
+                    }
+                    Object target = AudioEventReflection.trackTarget(track);
+                    if (target != null) targetToIndex.put(target, t);
+                }
+                StringBuilder sb = new StringBuilder();
+                sb.append("{\"ok\":true,\"tracks\":[");
+                boolean first = true;
+                for (int t = 0; t < FLAT_BANK_SIZE; t++) {
+                    Track track = (Track) flatTrackBank.getItemAt(t);
+                    boolean exists = false;
+                    try {
+                        exists = track.exists().get();
+                    } catch (Throwable ignored) {
+                        exists = false;
+                    }
+                    if (!exists) continue;
+                    int parentGroup = -1;
+                    String parentGroupName = "";
+                    try {
+                        Object target = AudioEventReflection.trackTarget(track);
+                        if (target != null) {
+                            Object parent = TrackGroupReflection.parentOf(target, host.getClass().getClassLoader());
+                            Integer pi = parent == null ? null : targetToIndex.get(parent);
+                            if (pi != null && pi != t) {
+                                parentGroup = pi;
+                                parentGroupName = safeTrackName((Track) flatTrackBank.getItemAt(pi));
+                            }
+                        }
+                    } catch (Throwable ignored) {
+                        // best effort
+                    }
+                    boolean mute = false;
+                    boolean solo = false;
+                    double volume = Double.NaN;
+                    String volDisplayed = "";
+                    try {
+                        mute = track.mute().get();
+                    } catch (Throwable ignored) {
+                        // best effort
+                    }
+                    try {
+                        solo = track.solo().get();
+                    } catch (Throwable ignored) {
+                        // best effort
+                    }
+                    try {
+                        volume = track.volume().value().get();
+                    } catch (Throwable ignored) {
+                        // best effort
+                    }
+                    try {
+                        String vd = track.volume().displayedValue().get();
+                        volDisplayed = vd == null ? "" : vd;
+                    } catch (Throwable ignored) {
+                        // best effort
+                    }
+                    if (!first) sb.append(',');
+                    first = false;
+                    sb.append("{\"index\":").append(t)
+                            .append(",\"name\":").append(Json.quote(safeTrackName(track)))
+                            .append(",\"type\":").append(Json.quote(safeTrackType(track)))
+                            .append(",\"mute\":").append(mute)
+                            .append(",\"solo\":").append(solo)
+                            .append(",\"volume\":").append(fmt(volume))
+                            .append(",\"volumeDisplayed\":").append(Json.quote(volDisplayed))
+                            .append(",\"parentGroupIndex\":").append(parentGroup >= 0 ? String.valueOf(parentGroup) : "null")
+                            .append(",\"parentGroupName\":").append(parentGroup >= 0 ? Json.quote(parentGroupName) : "null")
+                            .append(",\"devices\":").append(devicesArrayJson(flatDeviceBanks[t]))
+                            .append('}');
+                }
+                sb.append("]}");
+                p.complete(sb.toString());
+            } catch (Throwable t) {
+                p.fail(t);
+            }
+        }, 10000L);
+        respond(ex, r.status, r.body);
+    }
+
+    private void handleGroupChildren(HttpExchange ex) throws Exception {
+        if (!requireMethod(ex, "GET")) return;
+        Resp r = callOnBitwig(p -> {
+            try {
+                if (bassGroupChildBank == null || bassGroupChildDeviceBanks == null) {
+                    p.complete(409, err("group_unavailable", "bass group child bank not initialized"));
+                    return;
+                }
+                boolean expanded = false;
+                try {
+                    expanded = ((Track) trackBank.getItemAt(4)).isGroupExpanded().get();
+                } catch (Throwable ignored) {
+                    // best effort
+                }
+                StringBuilder sb = new StringBuilder();
+                sb.append("{\"ok\":true,\"groupIndex\":4,\"expanded\":").append(expanded)
+                        .append(",\"tracks\":[");
+                boolean first = true;
+                for (int t = 0; t < 8; t++) {
+                    Track track = (Track) bassGroupChildBank.getItemAt(t);
+                    boolean exists = false;
+                    try {
+                        exists = track.exists().get();
+                    } catch (Throwable ignored) {
+                        exists = false;
+                    }
+                    if (!exists) continue;
+                    boolean mute = false;
+                    boolean solo = false;
+                    double volume = Double.NaN;
+                    String volDisplayed = "";
+                    try {
+                        mute = track.mute().get();
+                    } catch (Throwable ignored) {
+                        // best effort
+                    }
+                    try {
+                        solo = track.solo().get();
+                    } catch (Throwable ignored) {
+                        // best effort
+                    }
+                    try {
+                        volume = track.volume().value().get();
+                    } catch (Throwable ignored) {
+                        // best effort
+                    }
+                    try {
+                        String vd = track.volume().displayedValue().get();
+                        volDisplayed = vd == null ? "" : vd;
+                    } catch (Throwable ignored) {
+                        // best effort
+                    }
+                    if (!first) sb.append(',');
+                    first = false;
+                    sb.append("{\"index\":").append(t)
+                            .append(",\"name\":").append(Json.quote(safeTrackName(track)))
+                            .append(",\"type\":").append(Json.quote(safeTrackType(track)))
+                            .append(",\"mute\":").append(mute)
+                            .append(",\"solo\":").append(solo)
+                            .append(",\"volume\":").append(fmt(volume))
+                            .append(",\"volumeDisplayed\":").append(Json.quote(volDisplayed))
+                            .append(",\"devices\":").append(devicesArrayJson(bassGroupChildDeviceBanks[t]))
+                            .append('}');
+                }
+                sb.append("]}");
+                p.complete(sb.toString());
+            } catch (Throwable t) {
+                p.fail(t);
+            }
+        }, 8000L);
+        respond(ex, r.status, r.body);
+    }
+
+    private void handleDeviceDelete(HttpExchange ex) throws Exception {
+        if (!requireMethod(ex, "POST")) return;
+        Map<String, Object> req = Params.requestMap(ex);
+        Resp r = callOnBitwig(p -> {
+            try {
+                boolean flat = has(req, "flatIndex") || has(req, "flatName");
+                int trackIdx;
+                Track track;
+                DeviceBank db;
+                if (flat) {
+                    trackIdx = resolveFlatTrackIndex(req);
+                    if (trackIdx < 0) {
+                        p.complete(404, err("track_not_found", "flatIndex or flatName not found"));
+                        return;
+                    }
+                    track = (Track) flatTrackBank.getItemAt(trackIdx);
+                    db = flatDeviceBanks[trackIdx];
+                } else {
+                    trackIdx = resolveTrackIndex(req);
+                    if (trackIdx < 0) {
+                        p.complete(404, err("track_not_found", "trackName or trackIndex not found"));
+                        return;
+                    }
+                    track = (Track) trackBank.getItemAt(trackIdx);
+                    db = trackDeviceBanks[trackIdx];
+                }
+                if (db == null) {
+                    p.complete(409, err("precondition_failed", "track has no device bank"));
+                    return;
+                }
+                int deviceIdx = -1;
+                if (has(req, "deviceIndex")) {
+                    deviceIdx = integer(req, "deviceIndex", -1);
+                } else {
+                    String wanted = str(req, "deviceName", "").trim();
+                    if (!wanted.isEmpty()) {
+                        for (int d = 0; d < db.getSizeOfBank(); d++) {
+                            Device cand = (Device) db.getItemAt(d);
+                            try {
+                                if (cand.exists().get() && wanted.equalsIgnoreCase(safeDevName(cand))) {
+                                    deviceIdx = d;
+                                    break;
+                                }
+                            } catch (Throwable ignored) {
+                                // continue
+                            }
+                        }
+                    }
+                }
+                if (deviceIdx < 0 || deviceIdx >= db.getSizeOfBank()) {
+                    p.complete(404, err("device_not_found", "deviceIndex or deviceName not found"));
+                    return;
+                }
+                Device dev = (Device) db.getItemAt(deviceIdx);
+                if (!dev.exists().get()) {
+                    p.complete(404, err("device_not_found", "no device at index " + deviceIdx));
+                    return;
+                }
+                final String devName = safeDevName(dev);
+                final int before = countDevices(db);
+                final int deletedIdx = deviceIdx;
+                final Track deletedTrack = track;
+                final DeviceBank deletedDb = db;
+                dev.deleteObject();
+                long deadline = System.currentTimeMillis() + TRACK_OP_TIMEOUT_MS;
+                poll(p, deadline,
+                        () -> countDevices(db) < before,
+                        40L,
+                        () -> later(p, 140L, () -> {
+                            try {
+                                p.complete("{\"ok\":true,\"trackIndex\":" + trackIdx
+                                        + ",\"trackName\":" + Json.quote(safeTrackName(deletedTrack))
+                                        + ",\"deletedDeviceIndex\":" + deletedIdx
+                                        + ",\"deletedDeviceName\":" + Json.quote(devName)
+                                        + ",\"devicesBefore\":" + before
+                                        + ",\"devicesAfter\":" + countDevices(deletedDb)
+                                        + ",\"verified\":" + (countDevices(deletedDb) < before)
+                                        + ",\"devices\":" + devicesArrayJson(deletedDb) + "}");
+                            } catch (Throwable t) {
+                                p.fail(t);
+                            }
+                        }),
+                        () -> p.complete(504, err("timeout", "timed out waiting for device removal")));
+            } catch (Throwable t) {
+                p.fail(t);
+            }
+        }, 12000L);
+        respond(ex, r.status, r.body);
+    }
+
+    // ------------------------------------------------------------------
+    // Device Layer endpoints (Track 5 / device 0 Instrument Layer)
+    // ------------------------------------------------------------------
+
+    private boolean requireBassLayers(Pending p) {
+        if (bassLayerBank == null || bassLayerDeviceBanks == null) {
+            p.complete(409, err("layer_unavailable",
+                    "no layer bank initialized for Track 5 device 0 (initError=" + bassLayerInitError + ")"));
+            return false;
+        }
+        return true;
+    }
+
+    private DeviceLayer bassLayer(int layerIndex) {
+        return (DeviceLayer) bassLayerBank.getItemAt(layerIndex);
+    }
+
+    private boolean validateLayerTarget(Pending p, Map<String, Object> req) {
+        if (!requireBassLayers(p)) return false;
+        if (has(req, "trackIndex")) {
+            int ti = integer(req, "trackIndex", -1);
+            if (ti != BASS_LAYER_TRACK_INDEX) {
+                p.complete(404, err("layer_target_unsupported",
+                        "layer endpoints are initialized for trackIndex " + BASS_LAYER_TRACK_INDEX));
+                return false;
+            }
+        }
+        if (has(req, "deviceIndex")) {
+            int di = integer(req, "deviceIndex", -1);
+            if (di != BASS_LAYER_DEVICE_INDEX) {
+                p.complete(404, err("layer_target_unsupported",
+                        "layer endpoints are initialized for deviceIndex " + BASS_LAYER_DEVICE_INDEX));
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private String layersRootJson() {
+        StringBuilder sb = new StringBuilder();
+        sb.append("{\"ok\":true,\"trackIndex\":").append(BASS_LAYER_TRACK_INDEX)
+                .append(",\"deviceIndex\":").append(BASS_LAYER_DEVICE_INDEX)
+                .append(",\"layers\":[");
+        boolean first = true;
+        for (int li = 0; li < LAYER_BANK_SIZE; li++) {
+            DeviceLayer layer = bassLayer(li);
+            boolean exists = false;
+            try {
+                exists = layer.exists().get();
+            } catch (Throwable ignored) {
+                exists = false;
+            }
+            if (!exists) continue;
+            if (!first) sb.append(',');
+            first = false;
+            String lname = "";
+            try {
+                String n = layer.name().get();
+                lname = n == null ? "" : n;
+            } catch (Throwable ignored) {
+                // best effort
+            }
+            double lvol = Double.NaN;
+            String ldisp = "";
+            boolean lmute = false;
+            boolean lsolo = false;
+            try {
+                lvol = layer.volume().value().get();
+            } catch (Throwable ignored) {
+                // best effort
+            }
+            try {
+                String ds = layer.volume().displayedValue().get();
+                ldisp = ds == null ? "" : ds;
+            } catch (Throwable ignored) {
+                // best effort
+            }
+            try {
+                lmute = layer.mute().get();
+            } catch (Throwable ignored) {
+                // best effort
+            }
+            try {
+                lsolo = layer.solo().get();
+            } catch (Throwable ignored) {
+                // best effort
+            }
+            sb.append("{\"layerIndex\":").append(li)
+                    .append(",\"name\":").append(Json.quote(lname))
+                    .append(",\"volume\":").append(fmt(lvol))
+                    .append(",\"volumeDisplayed\":").append(Json.quote(ldisp))
+                    .append(",\"mute\":").append(lmute)
+                    .append(",\"solo\":").append(lsolo)
+                    .append(",\"devices\":").append(devicesArrayJson(bassLayerDeviceBanks[li]))
+                    .append('}');
+        }
+        sb.append("]}");
+        return sb.toString();
+    }
+
+    private void handleDeviceLayers(HttpExchange ex) throws Exception {
+        if (!requireMethod(ex, "GET")) return;
+        Map<String, Object> req = Params.requestMap(ex);
+        Resp r = callOnBitwig(p -> {
+            try {
+                if (!validateLayerTarget(p, req)) return;
+                later(p, 140L, () -> {
+                    try {
+                        p.complete(layersRootJson());
+                    } catch (Throwable t) {
+                        p.fail(t);
+                    }
+                });
+            } catch (Throwable t) {
+                p.fail(t);
+            }
+        }, 8000L);
+        respond(ex, r.status, r.body);
+    }
+
+    private int existingLayerCount() {
+        int count = 0;
+        for (int li = 0; li < LAYER_BANK_SIZE; li++) {
+            DeviceLayer l = bassLayer(li);
+            try {
+                if (l.exists().get()) count++;
+            } catch (Throwable ignored) {
+                // best effort
+            }
+        }
+        return count;
+    }
+
+    private void handleLayerAdd(HttpExchange ex) throws Exception {
+        if (!requireMethod(ex, "POST")) return;
+        Map<String, Object> req = Params.requestMap(ex);
+        Resp r = callOnBitwig(p -> {
+            try {
+                if (!validateLayerTarget(p, req)) return;
+                final int before = existingLayerCount();
+                Device dev = (Device) trackDeviceBanks[BASS_LAYER_TRACK_INDEX].getItemAt(BASS_LAYER_DEVICE_INDEX);
+                Object target = LayerReflection.targetOf(dev);
+                if (target == null) {
+                    p.complete(501, err("reflection_unavailable", "could not unwrap Instrument Layer device target"));
+                    return;
+                }
+                CompletableFuture<AudioEventReflection.Result> done = new CompletableFuture<>();
+                try {
+                    HostGate.inspect(host);
+                    AudioEventReflection.runOnDocumentThread(() -> {
+                        try {
+                            Object document = LayerReflection.documentOf(target);
+                            UndoTransaction tx = null;
+                            if (document != null) {
+                                try {
+                                    tx = UndoTransaction.begin(document, "Add Layer");
+                                } catch (Throwable ignored) {
+                                    tx = null;
+                                }
+                            }
+                            try {
+                                LayerReflection.addLayer(target);
+                            } catch (Throwable t) {
+                                if (tx != null) tx.abortQuietly();
+                                throw t;
+                            }
+                            if (tx != null) tx.commit();
+                            done.complete(new AudioEventReflection.Result(200, "{\"ok\":true}"));
+                        } catch (Throwable t) {
+                            Throwable cause = t;
+                            while (cause instanceof java.lang.reflect.InvocationTargetException && cause.getCause() != null) {
+                                cause = cause.getCause();
+                            }
+                            StringBuilder detail = new StringBuilder();
+                            detail.append(cause.getClass().getName()).append(": ").append(cause.getMessage());
+                            StackTraceElement[] trace = cause.getStackTrace();
+                            for (int i = 0; i < Math.min(4, trace.length); i++) {
+                                detail.append(" | ").append(trace[i]);
+                            }
+                            done.complete(new AudioEventReflection.Result(500,
+                                    err("layer_add_failed", detail.toString())));
+                        }
+                    });
+                } catch (Throwable t) {
+                    p.complete(501, err("reflection_unavailable", t.getClass().getSimpleName() + ": " + t.getMessage()));
+                    return;
+                }
+                long deadline = System.currentTimeMillis() + 6000L;
+                poll(p, deadline,
+                        done::isDone,
+                        30L,
+                        () -> {
+                            AudioEventReflection.Result res = done.get();
+                            if (res.status >= 400) {
+                                p.complete(res.status, res.body);
+                                return;
+                            }
+                            later(p, 500L, () -> {
+                                try {
+                                    int after = existingLayerCount();
+                                    String base = layersRootJson();
+                                    p.complete(base.substring(0, base.length() - 1)
+                                            + ",\"layersBefore\":" + before
+                                            + ",\"layersAfter\":" + after
+                                            + ",\"added\":" + (after > before) + "}");
+                                } catch (Throwable t) {
+                                    p.fail(t);
+                                }
+                            });
+                        },
+                        () -> p.complete(504, err("timeout", "timed out waiting for document thread layer add")));
+            } catch (Throwable t) {
+                p.fail(t);
+            }
+        }, 12000L);
+        respond(ex, r.status, r.body);
+    }
+
+    private void handleLayerState(HttpExchange ex) throws Exception {
+        if (!requireMethod(ex, "POST")) return;
+        Map<String, Object> req = Params.requestMap(ex);
+        final int layerIndex = integer(req, "layerIndex", -1);
+        if (layerIndex < 0 || layerIndex >= LAYER_BANK_SIZE) {
+            respond(ex, 400, err("bad_request", "layerIndex must be 0.." + (LAYER_BANK_SIZE - 1)));
+            return;
+        }
+        final boolean hasVolume = has(req, "volume");
+        final double volume = hasVolume ? dbl(req, "volume", Double.NaN) : Double.NaN;
+        if (hasVolume && (!Double.isFinite(volume) || volume < 0.0 || volume > 1.0)) {
+            respond(ex, 400, err("bad_request", "volume must be a normalized number 0..1"));
+            return;
+        }
+        final boolean hasMute = has(req, "mute");
+        final boolean mute = hasMute && bool(req, "mute", false);
+        final boolean hasSolo = has(req, "solo");
+        final boolean solo = hasSolo && bool(req, "solo", false);
+        final String name = str(req, "name", "");
+        Resp r = callOnBitwig(p -> {
+            try {
+                if (!validateLayerTarget(p, req)) return;
+                DeviceLayer layer = bassLayer(layerIndex);
+                if (!layer.exists().get()) {
+                    p.complete(404, err("layer_not_found", "no layer at index " + layerIndex));
+                    return;
+                }
+                if (hasVolume) layer.volume().value().setImmediately(volume);
+                if (hasMute) layer.mute().set(mute);
+                if (hasSolo) layer.solo().set(solo);
+                if (!name.isEmpty()) layer.name().set(name);
+                later(p, 220L, () -> {
+                    try {
+                        double observed = Double.NaN;
+                        String disp = "";
+                        boolean omute = false;
+                        try {
+                            observed = layer.volume().value().get();
+                        } catch (Throwable ignored) {
+                            // best effort
+                        }
+                        try {
+                            String ds = layer.volume().displayedValue().get();
+                            disp = ds == null ? "" : ds;
+                        } catch (Throwable ignored) {
+                            // best effort
+                        }
+                        try {
+                            omute = layer.mute().get();
+                        } catch (Throwable ignored) {
+                            // best effort
+                        }
+                        boolean verified = (!hasVolume || (Double.isFinite(observed) && Math.abs(observed - volume) <= 1e-3))
+                                && (!hasMute || omute == mute);
+                        p.complete("{\"ok\":true,\"layerIndex\":" + layerIndex
+                                + ",\"requested\":{\"volume\":" + fmt(volume)
+                                + ",\"mute\":" + mute + "}"
+                                + ",\"volume\":" + fmt(observed)
+                                + ",\"volumeDisplayed\":" + Json.quote(disp)
+                                + ",\"mute\":" + omute
+                                + ",\"verified\":" + verified + "}");
+                    } catch (Throwable t) {
+                        p.fail(t);
+                    }
+                });
+            } catch (Throwable t) {
+                p.fail(t);
+            }
+        }, 8000L);
+        respond(ex, r.status, r.body);
+    }
+
+    private void handleLayerDevice(HttpExchange ex) throws Exception {
+        if (!requireMethod(ex, "POST")) return;
+        Map<String, Object> req = Params.requestMap(ex);
+        final int layerIndex = integer(req, "layerIndex", -1);
+        if (layerIndex < 0 || layerIndex >= LAYER_BANK_SIZE) {
+            respond(ex, 400, err("bad_request", "layerIndex must be 0.." + (LAYER_BANK_SIZE - 1)));
+            return;
+        }
+        final String position = str(req, "position", "end").trim().toLowerCase();
+        if (!position.equals("start") && !position.equals("end")) {
+            respond(ex, 400, err("bad_request", "position must be start or end"));
+            return;
+        }
+        final String deviceUuidVal = str(req, "deviceUuid", "").trim();
+        final String filePathVal = str(req, "filePath", "").trim();
+        final boolean copy = has(req, "copyFromFlatIndex") || has(req, "copyFromTrackIndex")
+                || has(req, "copyFromGroupChildIndex") || has(req, "copyFromGroupChildName");
+        int kinds = (deviceUuidVal.isEmpty() ? 0 : 1) + (filePathVal.isEmpty() ? 0 : 1) + (copy ? 1 : 0);
+        if (kinds != 1) {
+            respond(ex, 400, err("bad_request", "pass exactly one of deviceUuid, filePath, or copyFrom* source"));
+            return;
+        }
+        final UUID deviceUuid;
+        if (!deviceUuidVal.isEmpty()) {
+            try {
+                deviceUuid = UUID.fromString(deviceUuidVal);
+            } catch (IllegalArgumentException e) {
+                respond(ex, 400, err("bad_request", "deviceUuid is not a valid UUID: " + deviceUuidVal));
+                return;
+            }
+        } else {
+            deviceUuid = null;
+        }
+        final List<Integer> srcIndices = new ArrayList<>();
+        if (copy) {
+            if (has(req, "copyFromDeviceIndexes")) {
+                try {
+                    List<Object> arr = MiniJson.asList(req.get("copyFromDeviceIndexes"));
+                    for (Object o : arr) srcIndices.add(MiniJson.asInt(o, -1));
+                } catch (Throwable t) {
+                    respond(ex, 400, err("bad_request", "copyFromDeviceIndexes must be an array of device indices"));
+                    return;
+                }
+            } else if (has(req, "copyFromDeviceIndex")) {
+                srcIndices.add(integer(req, "copyFromDeviceIndex", -1));
+            } else {
+                respond(ex, 400, err("bad_request", "copyFromDeviceIndexes or copyFromDeviceIndex is required"));
+                return;
+            }
+            if (srcIndices.isEmpty()) {
+                respond(ex, 400, err("bad_request", "copyFromDeviceIndexes must not be empty"));
+                return;
+            }
+        }
+        Resp r = callOnBitwig(p -> {
+            try {
+                if (!validateLayerTarget(p, req)) return;
+                DeviceLayer layer = bassLayer(layerIndex);
+                if (!layer.exists().get()) {
+                    p.complete(404, err("layer_not_found", "no layer at index " + layerIndex));
+                    return;
+                }
+                InsertionPoint ip = position.equals("start")
+                        ? layer.startOfDeviceChainInsertionPoint()
+                        : layer.endOfDeviceChainInsertionPoint();
+                if (ip == null) {
+                    p.complete(409, err("precondition_failed", "layer has no device-chain insertion point"));
+                    return;
+                }
+                DeviceBank layerDb = bassLayerDeviceBanks[layerIndex];
+                final int before = countDevices(layerDb);
+                if (deviceUuid != null) {
+                    ip.insertBitwigDevice(deviceUuid);
+                } else if (!filePathVal.isEmpty()) {
+                    ip.insertFile(filePathVal);
+                } else {
+                    DeviceBank srcDb;
+                    if (has(req, "copyFromGroupChildIndex") || has(req, "copyFromGroupChildName")) {
+                        int ci = resolveGroupChildIndex(req);
+                        if (ci < 0 || bassGroupChildBank == null) {
+                            p.complete(404, err("track_not_found", "copyFromGroupChildIndex or copyFromGroupChildName not found"));
+                            return;
+                        }
+                        Track st = (Track) bassGroupChildBank.getItemAt(ci);
+                        if (!st.exists().get()) {
+                            p.complete(404, err("track_not_found", "group child track does not exist"));
+                            return;
+                        }
+                        srcDb = bassGroupChildDeviceBanks[ci];
+                    } else if (has(req, "copyFromFlatIndex")) {
+                        int fi = integer(req, "copyFromFlatIndex", -1);
+                        if (fi < 0 || fi >= FLAT_BANK_SIZE) {
+                            p.complete(400, err("bad_request", "copyFromFlatIndex out of range"));
+                            return;
+                        }
+                        Track st = (Track) flatTrackBank.getItemAt(fi);
+                        if (!st.exists().get()) {
+                            p.complete(404, err("track_not_found", "no flat track at index " + fi));
+                            return;
+                        }
+                        srcDb = flatDeviceBanks[fi];
+                    } else {
+                        int ti = integer(req, "copyFromTrackIndex", -1);
+                        if (ti < 0 || ti >= TRACK_BANK_SIZE) {
+                            p.complete(400, err("bad_request", "copyFromTrackIndex out of range"));
+                            return;
+                        }
+                        Track st = (Track) trackBank.getItemAt(ti);
+                        if (!st.exists().get()) {
+                            p.complete(404, err("track_not_found", "no track at index " + ti));
+                            return;
+                        }
+                        srcDb = trackDeviceBanks[ti];
+                    }
+                    List<Device> srcDevices = new ArrayList<>();
+                    for (int di : srcIndices) {
+                        if (di < 0 || di >= srcDb.getSizeOfBank()) {
+                            p.complete(400, err("bad_request", "source deviceIndex out of range: " + di));
+                            return;
+                        }
+                        Device sd = (Device) srcDb.getItemAt(di);
+                        if (!sd.exists().get()) {
+                            p.complete(404, err("device_not_found", "no source device at index " + di));
+                            return;
+                        }
+                        srcDevices.add(sd);
+                    }
+                    ip.copyDevices(srcDevices.toArray(new Device[0]));
+                }
+                final int added = copy ? srcIndices.size() : 1;
+                long deadline = System.currentTimeMillis() + 4000L;
+                poll(p, deadline,
+                        () -> countDevices(layerDb) >= before + added,
+                        50L,
+                        () -> later(p, 220L, () -> {
+                            try {
+                                int after = countDevices(layerDb);
+                                p.complete("{\"ok\":true,\"layerIndex\":" + layerIndex
+                                        + ",\"position\":" + Json.quote(position)
+                                        + ",\"devicesBefore\":" + before
+                                        + ",\"devicesAfter\":" + after
+                                        + ",\"verified\":" + (after >= before + added)
+                                        + ",\"devices\":" + devicesArrayJson(layerDb) + "}");
+                            } catch (Throwable t) {
+                                p.fail(t);
+                            }
+                        }),
+                        () -> p.complete(500, err("layer_device_insert_timeout",
+                                "layer device insert not reflected within 4s (devices before=" + before + ")")));
+            } catch (Throwable t) {
+                p.fail(t);
+            }
+        }, 12000L);
+        respond(ex, r.status, r.body);
+    }
+
+    private void withNestedDevice(Pending p, int layerIndex, int deviceInLayer, Act onReady) {
+        try {
+            if (bassLayerBank == null || bassLayerDeviceBanks == null) {
+                p.complete(409, err("layer_unavailable", "no layer bank initialized for Track 5 device 0"));
+                return;
+            }
+            if (layerIndex < 0 || layerIndex >= LAYER_BANK_SIZE) {
+                p.complete(400, err("bad_request", "layerIndex must be 0.." + (LAYER_BANK_SIZE - 1)));
+                return;
+            }
+            DeviceLayer layer = bassLayer(layerIndex);
+            if (!layer.exists().get()) {
+                p.complete(404, err("layer_not_found", "no layer at index " + layerIndex));
+                return;
+            }
+            DeviceBank ldb = bassLayerDeviceBanks[layerIndex];
+            if (deviceInLayer < 0 || deviceInLayer >= ldb.getSizeOfBank()) {
+                p.complete(400, err("bad_request", "deviceInLayer out of range: " + deviceInLayer));
+                return;
+            }
+            Device nested = (Device) ldb.getItemAt(deviceInLayer);
+            if (!nested.exists().get()) {
+                p.complete(404, err("device_not_found", "no device in layer " + layerIndex + " at " + deviceInLayer));
+                return;
+            }
+            final String nestedName = safeDevName(nested);
+            Track target = (Track) trackBank.getItemAt(BASS_LAYER_TRACK_INDEX);
+            final String trackName = safeTrackName(target);
+            devTrack.selectChannel(target);
+            long deadline = System.currentTimeMillis() + FOCUS_PHASE_MS;
+            poll(p, deadline,
+                    () -> trackName.equals(devTrack.name().get()),
+                    30L,
+                    () -> later(p, 180L, () -> {
+                        try {
+                            devDevice.selectDevice(nested);
+                            long d2 = System.currentTimeMillis() + FOCUS_PHASE_MS;
+                            poll(p, d2,
+                                    () -> devDevice.exists().get() && nestedName.equals(safeDevName(devDevice)),
+                                    30L,
+                                    () -> later(p, 180L, onReady),
+                                    () -> p.complete(504, err("timeout",
+                                            "timed out focusing nested device '" + nestedName + "'")));
+                        } catch (Throwable t) {
+                            p.fail(t);
+                        }
+                    }),
+                    () -> p.complete(504, err("timeout", "timed out selecting track '" + trackName + "'")));
+        } catch (Throwable t) {
+            p.fail(t);
+        }
+    }
+
+    private String nestedParamSummaryJson(int layerIndex, int deviceInLayer) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("{\"ok\":true,\"layerIndex\":").append(layerIndex)
+                .append(",\"deviceInLayer\":").append(deviceInLayer)
+                .append(",\"deviceName\":").append(Json.quote(safeDevName(devDevice)));
+        String[] pageNames = new String[0];
+        int pageCount = 0;
+        int selectedPage = -1;
+        try {
+            String[] pn = devRemoteControls.pageNames().get();
+            if (pn != null) pageNames = pn;
+        } catch (Throwable ignored) {
+            // best effort
+        }
+        try {
+            pageCount = devRemoteControls.pageCount().get();
+        } catch (Throwable ignored) {
+            // best effort
+        }
+        try {
+            selectedPage = devRemoteControls.selectedPageIndex().get();
+        } catch (Throwable ignored) {
+            // best effort
+        }
+        sb.append(",\"pageNames\":[");
+        for (int i = 0; i < pageNames.length; i++) {
+            if (i > 0) sb.append(',');
+            sb.append(Json.quote(pageNames[i] == null ? "" : pageNames[i]));
+        }
+        sb.append("],\"pageCount\":").append(pageCount)
+                .append(",\"selectedPageIndex\":").append(selectedPage)
+                .append(",\"parameters\":[");
+        List<ParamInfo> params = readRemoteParameters();
+        for (int i = 0; i < params.size(); i++) {
+            ParamInfo pi = params.get(i);
+            if (i > 0) sb.append(',');
+            sb.append("{\"index\":").append(pi.index)
+                    .append(",\"name\":").append(Json.quote(pi.name == null ? "" : pi.name))
+                    .append(",\"value\":").append(fmt(pi.value))
+                    .append(",\"displayed\":").append(Json.quote(pi.displayed == null ? "" : pi.displayed))
+                    .append('}');
+        }
+        sb.append("]}");
+        return sb.toString();
+    }
+
+    private void handleLayerParam(HttpExchange ex) throws Exception {
+        String method = ex.getRequestMethod();
+        boolean isGet = "GET".equalsIgnoreCase(method);
+        if (!isGet && !"POST".equalsIgnoreCase(method)) {
+            respond(ex, 405, err("method_not_allowed", "method " + method + " not allowed"));
+            return;
+        }
+        Map<String, Object> req = Params.requestMap(ex);
+        final int layerIndex = integer(req, "layerIndex", -1);
+        if (layerIndex < 0 || layerIndex >= LAYER_BANK_SIZE) {
+            respond(ex, 400, err("bad_request", "layerIndex must be 0.." + (LAYER_BANK_SIZE - 1)));
+            return;
+        }
+        final int deviceInLayer = integer(req, "deviceInLayer", 0);
+        if (deviceInLayer < 0 || deviceInLayer >= DEVICE_BANK_SIZE) {
+            respond(ex, 400, err("bad_request", "deviceInLayer must be 0.." + (DEVICE_BANK_SIZE - 1)));
+            return;
+        }
+        final boolean hasPageIndex = has(req, "pageIndex");
+        final int pageIndexVal = hasPageIndex ? integer(req, "pageIndex", -1) : -1;
+        if (hasPageIndex && pageIndexVal < 0) {
+            respond(ex, 400, err("bad_request", "pageIndex must be >= 0"));
+            return;
+        }
+        if (isGet) {
+            Resp r = callOnBitwig(p -> withNestedDevice(p, layerIndex, deviceInLayer, () -> {
+                if (hasPageIndex) {
+                    int pc = 1;
+                    try {
+                        pc = Math.max(1, devRemoteControls.pageCount().get());
+                    } catch (Throwable ignored) {
+                        // best effort
+                    }
+                    if (pageIndexVal >= pc) {
+                        p.complete(404, err("page_not_found", "pageIndex must be 0.." + (pc - 1)));
+                        return;
+                    }
+                    int cur = -1;
+                    try {
+                        cur = devRemoteControls.selectedPageIndex().get();
+                    } catch (Throwable ignored) {
+                        // best effort
+                    }
+                    if (cur != pageIndexVal) {
+                        try {
+                            devRemoteControls.selectedPageIndex().set(pageIndexVal);
+                        } catch (Throwable ignored) {
+                            // best effort
+                        }
+                    }
+                }
+                later(p, hasPageIndex ? 320L : 140L, () -> {
+                    try {
+                        p.complete(nestedParamSummaryJson(layerIndex, deviceInLayer));
+                    } catch (Throwable t) {
+                        p.fail(t);
+                    }
+                });
+            }), 25000L);
+            respond(ex, r.status, r.body);
+            return;
+        }
+        final boolean hasValue = has(req, "value");
+        final double value = hasValue ? dbl(req, "value", Double.NaN) : Double.NaN;
+        if (!hasValue || !Double.isFinite(value) || value < 0.0 || value > 1.0) {
+            respond(ex, 400, err("bad_request", "value must be a normalized number 0..1"));
+            return;
+        }
+        final boolean hasExpected = has(req, "expectedCurrent");
+        final double expected = hasExpected ? dbl(req, "expectedCurrent", Double.NaN) : Double.NaN;
+        if (hasExpected && (!Double.isFinite(expected) || expected < 0.0 || expected > 1.0)) {
+            respond(ex, 400, err("bad_request", "expectedCurrent must be a normalized number 0..1"));
+            return;
+        }
+        final boolean hasParamIndex = has(req, "paramIndex");
+        final int paramIndexVal = hasParamIndex ? integer(req, "paramIndex", -1) : -1;
+        if (hasParamIndex && paramIndexVal < 0) {
+            respond(ex, 400, err("bad_request", "paramIndex must be >= 0"));
+            return;
+        }
+        final String paramNameVal = str(req, "paramName", "");
+        if (!hasParamIndex && (paramNameVal == null || paramNameVal.trim().isEmpty())) {
+            respond(ex, 400, err("bad_request", "paramIndex or paramName is required"));
+            return;
+        }
+        Resp r = callOnBitwig(p -> withNestedDevice(p, layerIndex, deviceInLayer, () -> {
+            try {
+                Device nested = (Device) bassLayerDeviceBanks[layerIndex].getItemAt(deviceInLayer);
+                Track track = (Track) trackBank.getItemAt(BASS_LAYER_TRACK_INDEX);
+                applyDeviceParam(p, BASS_LAYER_TRACK_INDEX, safeTrackName(track), deviceInLayer, nested,
+                        value, hasExpected, expected,
+                        hasParamIndex, paramIndexVal, paramNameVal,
+                        hasPageIndex, pageIndexVal);
+            } catch (Throwable t) {
+                p.fail(t);
+            }
+        }), 25000L);
+        respond(ex, r.status, r.body);
+    }
+
+    private void handleLayerAutomation(HttpExchange ex) throws Exception {
+        if (!requireMethod(ex, "POST")) return;
+        Map<String, Object> req = Params.requestMap(ex);
+        final int layerIndex = integer(req, "layerIndex", -1);
+        if (layerIndex < 0 || layerIndex >= LAYER_BANK_SIZE) {
+            respond(ex, 400, err("bad_request", "layerIndex must be 0.." + (LAYER_BANK_SIZE - 1)));
+            return;
+        }
+        final String parameter = str(req, "parameter", "mute").trim().toLowerCase();
+        if (!parameter.isEmpty() && !parameter.equals("mute")) {
+            respond(ex, 400, err("bad_request", "only parameter=mute is supported"));
+            return;
+        }
+        if (!has(req, "points")) {
+            respond(ex, 400, err("bad_request", "points array is required"));
+            return;
+        }
+        final List<double[]> points = new ArrayList<>();
+        try {
+            List<Object> arr = MiniJson.asList(req.get("points"));
+            double lastTime = -1.0;
+            for (Object o : arr) {
+                Map<String, Object> pm = MiniJson.asObject(o);
+                double time = MiniJson.asDouble(pm.get("time"), Double.NaN);
+                Object rawVal = pm.get("value");
+                double value;
+                if (rawVal instanceof Boolean b) value = b ? 1.0 : 0.0;
+                else value = MiniJson.asDouble(rawVal, Double.NaN);
+                if (!Double.isFinite(time) || time < 0.0) {
+                    respond(ex, 400, err("bad_request", "point time must be a number >= 0"));
+                    return;
+                }
+                if (!Double.isFinite(value)) {
+                    respond(ex, 400, err("bad_request", "point value must be boolean or number"));
+                    return;
+                }
+                if (time < lastTime) {
+                    respond(ex, 400, err("bad_request", "points must be sorted by time"));
+                    return;
+                }
+                lastTime = time;
+                points.add(new double[]{time, value >= 0.5 ? 1.0 : 0.0});
+            }
+            if (points.isEmpty()) {
+                respond(ex, 400, err("bad_request", "points must not be empty"));
+                return;
+            }
+        } catch (Throwable t) {
+            respond(ex, 400, err("bad_request", "invalid points: " + t.getMessage()));
+            return;
+        }
+        Resp r = callOnBitwig(p -> {
+            try {
+                if (!validateLayerTarget(p, req)) return;
+                DeviceLayer layer = bassLayer(layerIndex);
+                if (!layer.exists().get()) {
+                    p.complete(404, err("layer_not_found", "no layer at index " + layerIndex));
+                    return;
+                }
+                SettableBooleanValue mute = layer.mute();
+                Object target = LayerReflection.targetOf(mute);
+                if (target == null) {
+                    p.complete(501, err("reflection_unavailable", "layer mute proxy has no internal target"));
+                    return;
+                }
+                CompletableFuture<AudioEventReflection.Result> done = new CompletableFuture<>();
+                try {
+                    HostGate.inspect(host);
+                    AudioEventReflection.runOnDocumentThread(() -> {
+                        try {
+                            Object document = null;
+                            try {
+                                Device layerDevice = (Device) trackDeviceBanks[BASS_LAYER_TRACK_INDEX]
+                                        .getItemAt(BASS_LAYER_DEVICE_INDEX);
+                                document = LayerReflection.documentOf(LayerReflection.targetOf(layerDevice));
+                            } catch (Throwable ignored) {
+                                document = null;
+                            }
+                            UndoTransaction tx = null;
+                            if (document != null) {
+                                try {
+                                    tx = UndoTransaction.begin(document, "Automate Layer Mute");
+                                } catch (Throwable ignored) {
+                                    tx = null;
+                                }
+                            }
+                            try {
+                                LayerReflection.setBooleanAutomation(target, points);
+                            } catch (Throwable t) {
+                                if (tx != null) tx.abortQuietly();
+                                throw t;
+                            }
+                            if (tx != null) tx.commit();
+                            done.complete(new AudioEventReflection.Result(200,
+                                    "{\"ok\":true,\"layerIndex\":" + layerIndex
+                                            + ",\"parameter\":\"mute\",\"pointsApplied\":" + points.size()
+                                            + ",\"atomClass\":" + Json.quote(target.getClass().getName()) + "}"));
+                        } catch (Throwable t) {
+                            Throwable cause = t;
+                            while (cause instanceof java.lang.reflect.InvocationTargetException && cause.getCause() != null) {
+                                cause = cause.getCause();
+                            }
+                            StringBuilder detail = new StringBuilder();
+                            detail.append(cause.getClass().getName()).append(": ").append(cause.getMessage());
+                            StackTraceElement[] trace = cause.getStackTrace();
+                            for (int i = 0; i < Math.min(6, trace.length); i++) {
+                                detail.append(" | ").append(trace[i]);
+                            }
+                            done.complete(new AudioEventReflection.Result(500,
+                                    err("reflection_error", detail.toString())));
+                        }
+                    });
+                } catch (Throwable t) {
+                    p.complete(501, err("reflection_unavailable", t.getClass().getSimpleName() + ": " + t.getMessage()));
+                    return;
+                }
+                long deadline = System.currentTimeMillis() + 6000L;
+                poll(p, deadline,
+                        done::isDone,
+                        30L,
+                        () -> {
+                            AudioEventReflection.Result res = done.get();
+                            p.complete(res.status, res.body);
+                        },
+                        () -> p.complete(504, err("timeout", "timed out waiting for document thread automation write")));
+            } catch (Throwable t) {
+                p.fail(t);
+            }
+        }, 12000L);
+        respond(ex, r.status, r.body);
+    }
+
+    private void handleAppActions(HttpExchange ex) throws Exception {
+        if (!requireMethod(ex, "GET")) return;
+        Map<String, Object> req = Params.requestMap(ex);
+        final String query = str(req, "query", "").trim().toLowerCase();
+        final String invokeId = str(req, "invoke", "").trim();
+        if (!invokeId.isEmpty()) {
+            respond(ex, 405, err("method_not_allowed", "use POST to invoke an action"));
+            return;
+        }
+        if (appActions == null) {
+            respond(ex, 409, err("precondition_failed", "application actions are unavailable"));
+            return;
+        }
+        StringBuilder sb = new StringBuilder("{\"ok\":true,\"actions\":[");
+        boolean first = true;
+        for (Action a : appActions) {
+            if (a == null) continue;
+            String id = "";
+            String name = "";
+            String cat = "";
+            try {
+                String v = a.getId();
+                id = v == null ? "" : v;
+            } catch (Throwable ignored) {
+                // best effort
+            }
+            try {
+                String v = a.getName();
+                name = v == null ? "" : v;
+            } catch (Throwable ignored) {
+                // best effort
+            }
+            try {
+                ActionCategory c = a.getCategory();
+                if (c != null && c.getName() != null) cat = c.getName();
+            } catch (Throwable ignored) {
+                // best effort
+            }
+            if (!query.isEmpty()
+                    && !id.toLowerCase().contains(query)
+                    && !name.toLowerCase().contains(query)
+                    && !cat.toLowerCase().contains(query)) continue;
+            if (!first) sb.append(',');
+            first = false;
+            sb.append("{\"id\":").append(Json.quote(id))
+                    .append(",\"name\":").append(Json.quote(name))
+                    .append(",\"category\":").append(Json.quote(cat)).append('}');
+        }
+        sb.append("]}");
+        respond(ex, 200, sb.toString());
     }
 
     private void stopHttpServer() {
