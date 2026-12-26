@@ -1,6 +1,6 @@
-package dev.drumsmcp.reflect;
+package dev.bitwigmcp.reflect;
 
-import dev.drumsmcp.MiniJson;
+import dev.bitwigmcp.MiniJson;
 
 import java.util.ArrayList;
 import java.util.Collections;

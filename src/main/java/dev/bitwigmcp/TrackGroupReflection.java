@@ -1,7 +1,7 @@
-package dev.drumsmcp;
+package dev.bitwigmcp;
 
-import dev.drumsmcp.reflect.ReflectionRuntime;
-import dev.drumsmcp.reflect.ReflectionUnavailable;
+import dev.bitwigmcp.reflect.ReflectionRuntime;
+import dev.bitwigmcp.reflect.ReflectionUnavailable;
 
 import java.lang.reflect.Method;
 import java.util.List;

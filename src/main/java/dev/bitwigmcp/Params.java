@@ -1,4 +1,4 @@
-package dev.drumsmcp;
+package dev.bitwigmcp;
 
 import com.sun.net.httpserver.HttpExchange;
 

@@ -1,4 +1,4 @@
-package dev.drumsmcp;
+package dev.bitwigmcp;
 
 public final class Json {
     private Json() {}

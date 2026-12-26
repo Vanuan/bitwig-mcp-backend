@@ -1,4 +1,4 @@
-package dev.drumsmcp;
+package dev.bitwigmcp;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -89,6 +89,7 @@ final class DeviceProbeReflection {
             sb.append("{\"name\":").append(Json.quote(m.getName()));
             sb.append(",\"params\":").append(Json.quote(params(m)));
             sb.append(",\"return\":").append(Json.quote(m.getReturnType().getName()));
+            sb.append(",\"declaring\":").append(Json.quote(m.getDeclaringClass().getSimpleName()));
             sb.append(",\"static\":").append(Modifier.isStatic(m.getModifiers()));
             sb.append(",\"public\":").append(Modifier.isPublic(m.getModifiers()));
             sb.append('}');
@@ -123,6 +124,32 @@ final class DeviceProbeReflection {
         if (target instanceof Map<?, ?> map) {
             if (name.equals("size")) return map.size();
             if (name.equals("isEmpty")) return map.isEmpty();
+        }
+        if (name.startsWith("@")) {
+            // @<method>:<Class>` invokes a one-Class-arg method such as ramona
+            // ZR.yFC(Class)/TaW(Class) attribute lookups. '/' in the class name is
+            // treated as '.' (path tokens are dot-separated).
+            int colon = name.indexOf(':');
+            if (colon <= 1) throw new NoSuchMethodException(name);
+            String mname = name.substring(1, colon);
+            if (mname.endsWith("()")) mname = mname.substring(0, mname.length() - 2);
+            String cn = name.substring(colon + 1).replace('/', '.').trim();
+            Class<?> argClass = Class.forName(cn);
+            for (Class<?> c = target.getClass(); c != null; c = c.getSuperclass()) {
+                for (Method m : c.getDeclaredMethods()) {
+                    if (m.getName().equals(mname) && m.getParameterCount() == 1
+                            && m.getParameterTypes()[0] == Class.class) {
+                        m.setAccessible(true);
+                        try {
+                            return m.invoke(target, argClass);
+                        } catch (java.lang.reflect.InvocationTargetException e) {
+                            Throwable cause = e.getCause() == null ? e : e.getCause();
+                            throw new IllegalStateException(cause.getClass().getSimpleName() + ": " + cause.getMessage());
+                        }
+                    }
+                }
+            }
+            throw new NoSuchMethodException(target.getClass().getName() + "." + mname + "(Class " + cn + ")");
         }
         int hashArg = name.indexOf('#');
         if (hashArg > 0) {

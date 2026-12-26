@@ -1,4 +1,4 @@
-package dev.drumsmcp;
+package dev.bitwigmcp;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;

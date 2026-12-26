@@ -1,7 +1,7 @@
-package dev.drumsmcp.reflect;
+package dev.bitwigmcp.reflect;
 
 import com.bitwig.extension.controller.api.ControllerHost;
-import dev.drumsmcp.Json;
+import dev.bitwigmcp.Json;
 
 import java.util.List;
 

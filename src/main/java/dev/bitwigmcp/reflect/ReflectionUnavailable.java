@@ -1,4 +1,4 @@
-package dev.drumsmcp.reflect;
+package dev.bitwigmcp.reflect;
 
 /**
  * Thrown when an internal host symbol cannot be resolved or the active host build

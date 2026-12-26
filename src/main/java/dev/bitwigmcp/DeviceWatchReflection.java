@@ -1,4 +1,4 @@
-package dev.drumsmcp;
+package dev.bitwigmcp;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -8,6 +8,7 @@ import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -21,6 +22,15 @@ final class DeviceWatchReflection {
     private DeviceWatchReflection() {}
 
     static Map<String, String> capture(Object target, List<String> paths) {
+        return capture(target, paths, null);
+    }
+
+    /**
+     * Capture with an optional leaf-name filter (field/getter names). An empty or
+     * null filter keeps everything; otherwise only fields/getters whose bare name
+     * is in the filter are read, which avoids traversing huge maps like clip `vyf`.
+     */
+    static Map<String, String> capture(Object target, List<String> paths, Set<String> fieldFilter) {
         Map<String, String> out = new LinkedHashMap<>();
         if (target == null) return out;
         if (paths == null || paths.isEmpty()) paths = List.of("");
@@ -43,7 +53,7 @@ final class DeviceWatchReflection {
             if (current == null) continue;
             String prefix = path.isEmpty() ? "root" : path;
             out.put("path:" + prefix, current.getClass().getName() + "@" + id(current));
-            collectObject(current, prefix, out);
+            collectObject(current, prefix, out, fieldFilter);
         }
         return out;
     }
@@ -84,12 +94,35 @@ final class DeviceWatchReflection {
         return null;
     }
 
-    private static void collectObject(Object obj, String prefix, Map<String, String> out) {
+    private static void collectObject(Object obj, String prefix, Map<String, String> out, Set<String> fieldFilter) {
+        boolean filtered = fieldFilter != null && !fieldFilter.isEmpty();
+        // Collections and maps are summarized safely instead of reflecting into JDK
+        // internals (Collections$UnmodifiableRandomAccessList throws
+        // InaccessibleObjectException on size()/isEmpty()).
+        if (obj instanceof Collection<?> col) {
+            if (!filtered || fieldFilter.contains("size")) {
+                out.put(prefix + "#size()", String.valueOf(col.size()));
+            }
+            if (!filtered || fieldFilter.contains("items")) {
+                out.put(prefix + "#items()", summary(col));
+            }
+            return;
+        }
+        if (obj instanceof Map<?, ?> map) {
+            if (!filtered || fieldFilter.contains("size")) {
+                out.put(prefix + "#size()", String.valueOf(map.size()));
+            }
+            if (!filtered || fieldFilter.contains("keys")) {
+                out.put(prefix + "#keys()", summary(map));
+            }
+            return;
+        }
         Class<?> cls = obj.getClass();
         // Fields first (including inherited).
         for (Class<?> c = cls; c != null; c = c.getSuperclass()) {
             for (Field f : c.getDeclaredFields()) {
                 if (f.isSynthetic()) continue;
+                if (filtered && !fieldFilter.contains(f.getName())) continue;
                 String key = prefix + "@" + f.getName();
                 try {
                     f.setAccessible(true);
@@ -114,8 +147,10 @@ final class DeviceWatchReflection {
         }
         for (Map.Entry<String, Method> e : methods.entrySet()) {
             Method m = e.getValue();
+            String n = m.getName();
+            if (filtered && !fieldFilter.contains(n)) continue;
             Class<?> rt = m.getReturnType();
-            String key = prefix + "#" + m.getName() + "()";
+            String key = prefix + "#" + n + "()";
             if (rt == void.class) continue;
             if (!isSimple(rt) && !Collection.class.isAssignableFrom(rt) && !Map.class.isAssignableFrom(rt)) {
                 // Non-simple object return: record only the declared return type, do not invoke.
@@ -191,26 +226,32 @@ final class DeviceWatchReflection {
     }
 
     static String diffJson(Map<String, String> before, Map<String, String> after) {
-        StringBuilder sb = new StringBuilder("{\"ok\":true,\"changed\":{},\"added\":{},\"removed\":{}}");
-        List<String> changed = new ArrayList<>();
+        StringBuilder sb = new StringBuilder("{\"ok\":true,\"changes\":{");
+        boolean first = true;
         for (Map.Entry<String, String> e : after.entrySet()) {
             String k = e.getKey();
             if (!before.containsKey(k)) {
-                changed.add("\"add:" + escape(k) + "\":{\"after\":" + Json.quote(e.getValue()) + "}");
+                if (!first) sb.append(',');
+                first = false;
+                sb.append(Json.quote("add:" + k)).append(":{\"after\":")
+                        .append(Json.quote(e.getValue())).append('}');
             } else if (!before.get(k).equals(e.getValue())) {
-                changed.add("\"chg:" + escape(k) + "\":{\"before\":" + Json.quote(before.get(k))
-                        + ",\"after\":" + Json.quote(e.getValue()) + "}");
+                if (!first) sb.append(',');
+                first = false;
+                sb.append(Json.quote("chg:" + k)).append(":{\"before\":")
+                        .append(Json.quote(before.get(k))).append(",\"after\":")
+                        .append(Json.quote(e.getValue())).append('}');
             }
         }
-        for (String k : before.keySet()) {
+        for (Map.Entry<String, String> e : before.entrySet()) {
+            String k = e.getKey();
             if (!after.containsKey(k)) {
-                changed.add("\"del:" + escape(k) + "\":{\"before\":" + Json.quote(before.get(k)) + "}");
+                if (!first) sb.append(',');
+                first = false;
+                sb.append(Json.quote("del:" + k)).append(":{\"before\":")
+                        .append(Json.quote(e.getValue())).append('}');
             }
         }
-        return "{\"ok\":true,\"changes\":[" + String.join(",", changed) + "]}";
-    }
-
-    private static String escape(String s) {
-        return s.replace("\\", "\\\\").replace("\"", "\\\"");
+        return sb.append("}}").toString();
     }
 }

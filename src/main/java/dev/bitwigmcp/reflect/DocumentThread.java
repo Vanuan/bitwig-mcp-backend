@@ -1,4 +1,4 @@
-package dev.drumsmcp.reflect;
+package dev.bitwigmcp.reflect;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;

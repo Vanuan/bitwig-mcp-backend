@@ -1,9 +1,10 @@
-package dev.drumsmcp;
+package dev.bitwigmcp;
 
 import com.bitwig.extension.controller.ControllerExtension;
 import com.bitwig.extension.controller.api.Action;
 import com.bitwig.extension.controller.api.ActionCategory;
 import com.bitwig.extension.controller.api.Application;
+import com.bitwig.extension.controller.api.Arranger;
 import com.bitwig.extension.controller.api.Channel;
 import com.bitwig.extension.controller.api.Clip;
 import com.bitwig.extension.controller.api.ClipLauncherSlot;
@@ -13,6 +14,8 @@ import com.bitwig.extension.controller.api.CursorDevice;
 import com.bitwig.extension.controller.api.CursorDeviceFollowMode;
 import com.bitwig.extension.controller.api.CursorRemoteControlsPage;
 import com.bitwig.extension.controller.api.CursorTrack;
+import com.bitwig.extension.controller.api.CueMarker;
+import com.bitwig.extension.controller.api.CueMarkerBank;
 import com.bitwig.extension.controller.api.Device;
 import com.bitwig.extension.controller.api.DeviceBank;
 import com.bitwig.extension.controller.api.DeviceLayer;
@@ -24,6 +27,7 @@ import com.bitwig.extension.controller.api.NoteOccurrence;
 import com.bitwig.extension.controller.api.NoteStep;
 import com.bitwig.extension.controller.api.Parameter;
 import com.bitwig.extension.controller.api.PinnableCursorClip;
+import com.bitwig.extension.controller.api.PlayingNote;
 import com.bitwig.extension.controller.api.Project;
 import com.bitwig.extension.controller.api.RemoteControl;
 import com.bitwig.extension.controller.api.Scene;
@@ -34,9 +38,11 @@ import com.bitwig.extension.controller.api.TrackBank;
 import com.bitwig.extension.controller.api.Transport;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
-import dev.drumsmcp.reflect.HostGate;
-import dev.drumsmcp.reflect.HostProfile;
-import dev.drumsmcp.reflect.UndoTransaction;
+import dev.bitwigmcp.reflect.DocumentThread;
+import dev.bitwigmcp.reflect.HostGate;
+import dev.bitwigmcp.reflect.HostProfile;
+import dev.bitwigmcp.reflect.StaleListenerGuard;
+import dev.bitwigmcp.reflect.UndoTransaction;
 
 import java.io.File;
 import java.io.IOException;
@@ -45,12 +51,17 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -60,14 +71,14 @@ import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /**
- * DrumsMCP Bridge v1.
+ * BitwigMCP Bridge v1.
  * Thin, stateless Bitwig extension exposing a localhost JSON HTTP API on 127.0.0.1:8182.
  * All Controller API access happens on Bitwig's control-surface thread; every shared cursor-chain
  * operation is serialized through a single-flight FIFO queue.
  */
-public final class DrumsMCPExtension extends ControllerExtension {
+public final class BitwigMCPExtension extends ControllerExtension {
     private static final int PORT = resolvePort();
-    private static final String BRIDGE_VERSION = "1.26.1";
+    private static final String BRIDGE_VERSION = "1.35.0";
 
     private static int resolvePort() {
         String value = System.getProperty("drumsmcp.port");
@@ -90,6 +101,18 @@ public final class DrumsMCPExtension extends ControllerExtension {
     private static final int DEVICE_REMOTE_PAGE_SIZE = 8;
     private static final int CLIP_GRID_WIDTH = 16384;
     private static final int CLIP_GRID_HEIGHT = 128;
+    /** Number of pads in one visible Drum Machine pad bank (4x4 page). */
+    private static final int PAD_BANK_SIZE = 16;
+    /** MIDI key of C1, the natural scroll alignment of the Drum Machine pad grid (bank 36..51). */
+    private static final int PAD_C1_KEY = 36;
+    /** Settle budgets for pad-bank scrolling and for pad + Sampler materialization. */
+    private static final long PAD_SCROLL_SETTLE_MS = 3000L;
+    private static final long PAD_LOAD_SETTLE_MS = 5000L;
+    /** Settle budgets for loading a Drum Machine kit preset (pad slots load asynchronously). */
+    private static final long PRESET_LOAD_SETTLE_MS = 12000L;
+    private static final int PRESET_PAD_STABLE_POLLS = 3;
+    /** Budget for moving the Drum Machine UI pad-grid widget to the same bank (via reflection). */
+    private static final long PAD_UI_FOCUS_SETTLE_MS = 1800L;
     private static final double DEFAULT_STEP_SIZE = 0.25;
     private static final long FOCUS_PHASE_MS = 2500L;
     private static final int MAX_SCAN_STEPS = 8192;
@@ -98,6 +121,7 @@ public final class DrumsMCPExtension extends ControllerExtension {
     private static final long TRACK_OP_TIMEOUT_MS = 5000L;
     private static final int FLAT_BANK_SIZE = 32;
     private static final int LAYER_BANK_SIZE = 4;
+    private static final int CUE_MARKER_BANK_SIZE = 64;
     private static final int BASS_LAYER_TRACK_INDEX = 5;
     private static final int BASS_LAYER_DEVICE_INDEX = 0;
 
@@ -114,8 +138,12 @@ public final class DrumsMCPExtension extends ControllerExtension {
     private SceneBank sceneBank;
     private Transport transport;
     private Application application;
+    private com.bitwig.extension.controller.api.StringValue panelLayoutValue;
+    private com.bitwig.extension.controller.api.StringValue displayProfileValue;
     private Project project;
     private Action[] appActions;
+    private Arranger arranger;
+    private CueMarkerBank cueMarkerBank;
     // --- Poly Grid safety guards -------------------------------------
     // Empirically, inspecting a grid after in-session mutation (or even at some
     // points after reload) can lead Bitwig's save serializer to crash with an
@@ -128,20 +156,45 @@ public final class DrumsMCPExtension extends ControllerExtension {
     private final java.util.Map<String, WatchSnapshot> watchSnapshots = new java.util.concurrent.ConcurrentHashMap<>();
 
     private static final class WatchSnapshot {
+        final String targetKind;
         final int trackIndex;
         final int deviceIndex;
         final String deviceName;
+        final int clipIndex;
+        final boolean arrangerSelected;
+        final String label;
+        final List<String> fields;
         final List<String> paths;
         final Map<String, String> values;
 
-        WatchSnapshot(int trackIndex, int deviceIndex, String deviceName,
-                      List<String> paths, Map<String, String> values) {
+        WatchSnapshot(String targetKind, int trackIndex, int deviceIndex, String deviceName,
+                      int clipIndex, boolean arrangerSelected, String label,
+                      List<String> fields, List<String> paths, Map<String, String> values) {
+            this.targetKind = targetKind;
             this.trackIndex = trackIndex;
             this.deviceIndex = deviceIndex;
             this.deviceName = deviceName;
+            this.clipIndex = clipIndex;
+            this.arrangerSelected = arrangerSelected;
+            this.label = label;
+            this.fields = fields;
             this.paths = paths;
             this.values = values;
         }
+    }
+
+    private static final class ProbeTarget {
+        String kind = "device";
+        int trackIndex = -1;
+        int deviceIndex = -1;
+        String deviceName = "";
+        int clipIndex = -1;
+        boolean arrangerSelected = false;
+        String label = "";
+        Object object;
+        int status = 200;
+        String errorCode = null;
+        String errorMessage = null;
     }
 
     private CursorTrack cursorTrack;
@@ -151,7 +204,16 @@ public final class DrumsMCPExtension extends ControllerExtension {
     private CursorTrack kitTrack;
     private DeviceBank kitDeviceBank;
     private CursorDevice kitDevice;
+    /** Visible 16-pad Drum Machine bank: item 0 == absolute pad key `channelScrollPosition()`. */
     private DrumPadBank kitPadBank;
+    /** Absolute 128-pad window over all pads: item i == absolute key i while scroll is 0. */
+    private DrumPadBank kitPadAllBank;
+    /** Note-on latch per absolute pad key: {lastOnNanos, velocity127, count} from pad note observers. */
+    private final Map<Integer, long[]> padTriggerLatch = new ConcurrentHashMap<>();
+    /** Latest Drum Machine UI pad-grid (scroll_position) focus result from reflection. */
+    private volatile PadFocusReflection.FocusResult lastUiPadFocus;
+    /** Latest document-editor panel visibility state from reflection. */
+    private volatile PanelReflection.State lastPanelState;
     private DeviceBank[] kitPadDeviceBanks;
     private CursorRemoteControlsPage[][] kitPadRemoteControls;
     private CursorRemoteControlsPage kitRemoteControls;
@@ -168,7 +230,7 @@ public final class DrumsMCPExtension extends ControllerExtension {
     private final ArrayDeque<Pending> pendingQueue = new ArrayDeque<>();
     private Pending current;
 
-    DrumsMCPExtension(DrumsMCPExtensionDefinition definition, ControllerHost host) {
+    BitwigMCPExtension(BitwigMCPExtensionDefinition definition, ControllerHost host) {
         super(definition, host);
         this.host = host;
     }
@@ -187,6 +249,22 @@ public final class DrumsMCPExtension extends ControllerExtension {
         project = host.getProject();
         application.projectName().markInterested();
         project.isModified().markInterested();
+        arranger = host.createArranger();
+        arranger.areCueMarkersVisible().markInterested();
+        arranger.isClipLauncherVisible().markInterested();
+        arranger.isTimelineVisible().markInterested();
+        cueMarkerBank = arranger.createCueMarkerBank(CUE_MARKER_BANK_SIZE);
+        for (int i = 0; i < CUE_MARKER_BANK_SIZE; i++) {
+            CueMarker marker = (CueMarker) cueMarkerBank.getItemAt(i);
+            marker.exists().markInterested();
+            marker.name().markInterested();
+            marker.position().markInterested();
+            try {
+                marker.getColor().markInterested();
+            } catch (Throwable ignored) {
+                // color is best effort
+            }
+        }
 
         trackBank = host.createTrackBank(TRACK_BANK_SIZE, 0, SCENE_BANK_SIZE);
         sceneBank = host.createSceneBank(SCENE_BANK_SIZE);
@@ -244,6 +322,7 @@ public final class DrumsMCPExtension extends ControllerExtension {
                 ClipLauncherSlot slot = (ClipLauncherSlot) slots.getItemAt(s);
                 slot.hasContent().markInterested();
                 slot.name().markInterested();
+                slot.isSelected().markInterested();
                 slot.isPlaying().markInterested();
                 slot.isPlaybackQueued().markInterested();
             }
@@ -273,7 +352,15 @@ public final class DrumsMCPExtension extends ControllerExtension {
             appActions = application.getActions();
         } catch (Throwable t) {
             appActions = null;
-            log("DrumsMCP: app actions unavailable: " + t);
+            log("BitwigMCP: app actions unavailable: " + t);
+        }
+        try {
+            panelLayoutValue = application.panelLayout();
+            panelLayoutValue.markInterested();
+            displayProfileValue = application.displayProfile();
+            displayProfileValue.markInterested();
+        } catch (Throwable t) {
+            log("BitwigMCP: panel layout values unavailable: " + t);
         }
 
         // Kit introspection proxies (must be created + marked interested during init()).
@@ -296,10 +383,19 @@ public final class DrumsMCPExtension extends ControllerExtension {
         kitDevice.presetName().markInterested();
         kitDevice.hasDrumPads().markInterested();
         kitDevice.position().markInterested();
-        kitPadBank = kitDevice.createDrumPadBank(CLIP_GRID_HEIGHT);
+        // Two pad windows onto the same Drum Machine:
+        //  - kitPadBank: the visible 16-pad bank (4x4 page). Item 0 is the pad at absolute
+        //    MIDI key == channelScrollPosition(); scrolling this bank moves the visible page
+        //    (C1 = key 36 is the natural alignment).
+        //  - kitPadAllBank: a full 128-pad window over every pad. A 128-wide window over the
+        //    128 pad channels cannot scroll (scroll is clamped to 0), so item i is always the
+        //    pad with absolute key i. Per-pad device banks and remote-control pages are attached
+        //    to this bank's item proxies, keeping absolute-key lookups stable no matter where
+        //    the visible 16-pad bank is scrolled by the user or by load_sample_to_pad.
+        kitPadBank = kitDevice.createDrumPadBank(PAD_BANK_SIZE);
         kitPadBank.cursorIndex().markInterested();
-        kitPadDeviceBanks = new DeviceBank[CLIP_GRID_HEIGHT];
-        kitPadRemoteControls = new CursorRemoteControlsPage[CLIP_GRID_HEIGHT][];
+        kitPadBank.channelScrollPosition().markInterested();
+        kitPadBank.channelCount().markInterested();
         for (int p = 0; p < kitPadBank.getSizeOfBank(); p++) {
             Channel pad = (Channel) kitPadBank.getItemAt(p);
             pad.exists().markInterested();
@@ -310,6 +406,37 @@ public final class DrumsMCPExtension extends ControllerExtension {
             pad.volume().displayedValue().markInterested();
             pad.pan().value().markInterested();
             pad.pan().displayedValue().markInterested();
+        }
+        kitPadAllBank = kitDevice.createDrumPadBank(CLIP_GRID_HEIGHT);
+        kitPadAllBank.cursorIndex().markInterested();
+        kitPadAllBank.channelScrollPosition().markInterested();
+        kitPadAllBank.channelCount().markInterested();
+        try {
+            // Keep visible-window indication on the 16-pad bank only.
+            kitPadAllBank.setIndication(false);
+        } catch (Throwable ignored) {
+            // best effort
+        }
+        kitPadDeviceBanks = new DeviceBank[CLIP_GRID_HEIGHT];
+        kitPadRemoteControls = new CursorRemoteControlsPage[CLIP_GRID_HEIGHT][];
+        for (int p = 0; p < kitPadAllBank.getSizeOfBank(); p++) {
+            Channel pad = (Channel) kitPadAllBank.getItemAt(p);
+            pad.exists().markInterested();
+            pad.name().markInterested();
+            pad.mute().markInterested();
+            pad.solo().markInterested();
+            pad.volume().value().markInterested();
+            pad.volume().displayedValue().markInterested();
+            pad.pan().value().markInterested();
+            pad.pan().displayedValue().markInterested();
+            pad.playingNotes().markInterested();
+            pad.addNoteObserver((isNoteOn, note, velocity) -> {
+                if (!isNoteOn) return;
+                long vel127 = Math.max(0L, Math.min(127L, Math.round(velocity * 127f)));
+                padTriggerLatch.compute(note, (k, prev) -> prev == null
+                        ? new long[]{System.nanoTime(), vel127, 1L}
+                        : new long[]{System.nanoTime(), vel127, prev[2] + 1L});
+            });
             if (p < CLIP_GRID_HEIGHT && pad instanceof DrumPad) {
                 DeviceBank padDevices = ((DrumPad) pad).createDeviceBank(4);
                 kitPadDeviceBanks[p] = padDevices;
@@ -386,7 +513,7 @@ public final class DrumsMCPExtension extends ControllerExtension {
             HostGate.inspect(host);
             server = HttpServer.create(new InetSocketAddress("127.0.0.1", PORT), 0);
             httpExecutor = Executors.newCachedThreadPool(r -> {
-                Thread t = new Thread(r, "drumsmcp-http");
+                Thread t = new Thread(r, "bitwig-mcp-http");
                 t.setDaemon(true);
                 return t;
             });
@@ -399,17 +526,23 @@ public final class DrumsMCPExtension extends ControllerExtension {
             server.createContext("/v1/track/duplicate", ex -> dispatch(ex, this::handleTrackDuplicate));
             server.createContext("/v1/track/delete", ex -> dispatch(ex, this::handleTrackDelete));
             server.createContext("/v1/track/state", ex -> dispatch(ex, this::handleTrackState));
+            server.createContext("/v1/track/rename", ex -> dispatch(ex, this::handleTrackRename));
             server.createContext("/v1/track/group", ex -> dispatch(ex, this::handleTrackGroup));
             server.createContext("/v1/track/ungroup", ex -> dispatch(ex, this::handleTrackUngroup));
             server.createContext("/v1/track/move", ex -> dispatch(ex, this::handleTrackMove));
             server.createContext("/v1/track/drum-machine", ex -> dispatch(ex, this::handleTrackDrumMachine));
             server.createContext("/v1/track/device", ex -> dispatch(ex, this::handleTrackDevice));
             server.createContext("/v1/track/drum-pad/sample", ex -> dispatch(ex, this::handleDrumPadSample));
+            server.createContext("/v1/track/drum-pad/scroll", ex -> dispatch(ex, this::handlePadScroll));
+            server.createContext("/v1/track/drum-pad/triggers", ex -> dispatch(ex, this::handlePadTriggers));
             server.createContext("/v1/track/drum-pad/device", ex -> dispatch(ex, this::handlePadDevice));
             server.createContext("/v1/pad/params", ex -> dispatch(ex, this::handlePadParams));
             server.createContext("/v1/arranger/clip", ex -> dispatch(ex, this::handleArrangerClip));
             server.createContext("/v1/arranger/clip/notes", ex -> dispatch(ex, this::handleArrangerNotes));
             server.createContext("/v1/kit", ex -> dispatch(ex, this::handleKit));
+            server.createContext("/v1/kit/focus", ex -> dispatch(ex, this::handleKitFocus));
+            server.createContext("/v1/panels", ex -> dispatch(ex, this::handlePanels));
+            server.createContext("/v1/view/context", ex -> dispatch(ex, this::handleViewContext));
             server.createContext("/v1/params", ex -> dispatch(ex, this::handleParams));
             server.createContext("/v1/clip/grid", ex -> dispatch(ex, this::handleGrid));
             server.createContext("/v1/clip/import", ex -> dispatch(ex, this::handleImport));
@@ -432,10 +565,13 @@ public final class DrumsMCPExtension extends ControllerExtension {
             server.createContext("/v1/device/layer/param", ex -> dispatch(ex, this::handleLayerParam));
             server.createContext("/v1/device/layer/automation", ex -> dispatch(ex, this::handleLayerAutomation));
             server.createContext("/v1/app/actions", ex -> dispatch(ex, this::handleAppActions));
+            server.createContext("/v1/app/action", ex -> dispatch(ex, this::handleAppAction));
+            server.createContext("/v1/markers", ex -> dispatch(ex, this::handleMarkers));
+            server.createContext("/v1/marker", ex -> dispatch(ex, this::handleMarker));
             server.start();
-            log("DrumsMCP: v" + BRIDGE_VERSION + " listening on 127.0.0.1:" + PORT);
+            log("BitwigMCP: v" + BRIDGE_VERSION + " listening on 127.0.0.1:" + PORT);
         } catch (Throwable t) {
-            log("DrumsMCP: failed to start HTTP server: " + t);
+            log("BitwigMCP: failed to start HTTP server: " + t);
             stopHttpServer();
         }
     }
@@ -505,11 +641,11 @@ public final class DrumsMCPExtension extends ControllerExtension {
                     dev.hasLayers().markInterested();
                 }
             }
-            log("DrumsMCP: bass group child bank initialized");
+            log("BitwigMCP: bass group child bank initialized");
         } catch (Throwable t) {
             bassGroupChildBank = null;
             bassGroupChildDeviceBanks = null;
-            log("DrumsMCP: bass group child bank init skipped: " + t);
+            log("BitwigMCP: bass group child bank init skipped: " + t);
         }
     }
 
@@ -540,12 +676,12 @@ public final class DrumsMCPExtension extends ControllerExtension {
                     dev.deviceType().markInterested();
                 }
             }
-            log("DrumsMCP: bass layer bank initialized");
+            log("BitwigMCP: bass layer bank initialized");
         } catch (Throwable t) {
             bassLayerBank = null;
             bassLayerDeviceBanks = null;
             bassLayerInitError = t.getClass().getName() + ": " + t.getMessage();
-            log("DrumsMCP: bass layer bank init skipped: " + t);
+            log("BitwigMCP: bass layer bank init skipped: " + t);
         }
     }
 
@@ -562,7 +698,7 @@ public final class DrumsMCPExtension extends ControllerExtension {
                 current = null;
             }
         }
-        log("DrumsMCP: stopped");
+        log("BitwigMCP: stopped");
     }
 
     // ------------------------------------------------------------------
@@ -573,9 +709,16 @@ public final class DrumsMCPExtension extends ControllerExtension {
         final Consumer<Pending> handler;
         final CompletableFuture<String> future = new CompletableFuture<>();
         volatile int status = 200;
+        /** Whether to repair stale ramona bridge listeners on the document thread first. */
+        final boolean preflightRepair;
 
         Pending(Consumer<Pending> handler) {
+            this(handler, true);
+        }
+
+        Pending(Consumer<Pending> handler, boolean preflightRepair) {
             this.handler = handler;
+            this.preflightRepair = preflightRepair;
         }
 
         void complete(String body) {
@@ -601,7 +744,7 @@ public final class DrumsMCPExtension extends ControllerExtension {
         }
 
         void fail(Throwable t) {
-            log("DrumsMCP: command error: " + t);
+            log("BitwigMCP: command error: " + t);
             complete(500, err("internal_error", t.getClass().getSimpleName() + ": " + String.valueOf(t.getMessage())));
         }
     }
@@ -625,7 +768,7 @@ public final class DrumsMCPExtension extends ControllerExtension {
                 toStart = current;
             }
             try {
-                toStart.handler.accept(toStart);
+                startPending(toStart);
             } catch (Throwable t) {
                 toStart.fail(t);
             }
@@ -639,8 +782,80 @@ public final class DrumsMCPExtension extends ControllerExtension {
         }
     }
 
+    /**
+     * Starts a pending command. Before any host mutation runs we repair stale ramona
+     * connection listeners on the document model (see {@link StaleListenerGuard}) so a
+     * leftover listener from a disconnected engine cannot crash Bitwig when our model
+     * change fires it. The repair runs on the document thread; if it cannot be scheduled
+     * or times out, the command continues unchanged.
+     */
+    private void startPending(Pending p) {
+        if (!p.preflightRepair || !StaleListenerGuard.autoRepairEnabled()) {
+            invokePendingHandler(p);
+            return;
+        }
+        HostGate.Status gate;
+        try {
+            gate = HostGate.inspect(host);
+        } catch (Throwable t) {
+            gate = null;
+        }
+        if (gate == null || !gate.available) {
+            invokePendingHandler(p);
+            return;
+        }
+        final CompletableFuture<Void> repaired = new CompletableFuture<>();
+        try {
+            AudioEventReflection.runOnDocumentThread(() -> {
+                try {
+                    repairStaleListenersBestEffort();
+                } catch (Throwable ignored) {
+                    // best effort
+                } finally {
+                    repaired.complete(null);
+                }
+            });
+        } catch (Throwable t) {
+            invokePendingHandler(p);
+            return;
+        }
+        long deadline = System.currentTimeMillis() + 2000L;
+        poll(p, deadline, repaired::isDone, 5L,
+                () -> invokePendingHandler(p),
+                () -> {
+                    log("BitwigMCP: stale-listener preflight timed out; continuing without repair");
+                    invokePendingHandler(p);
+                });
+    }
+
+    private void invokePendingHandler(Pending p) {
+        try {
+            p.handler.accept(p);
+        } catch (Throwable t) {
+            p.fail(t);
+        }
+    }
+
+    /** Must run on the document thread; logs only when a repair actually removed something. */
+    private void repairStaleListenersBestEffort() {
+        if (!StaleListenerGuard.autoRepairEnabled()) return;
+        try {
+            StaleListenerGuard.Report report = StaleListenerGuard.repair(host);
+            if (report.repairedAnything()) {
+                log("BitwigMCP: removed " + report.staleRemoved + " stale node listener(s) and "
+                        + report.hubStaleRemoved + " stale hub listener(s)" + report.summary());
+            }
+        } catch (Throwable t) {
+            // best effort; never block or fail an operation on repair errors
+        }
+    }
+
     private Resp callOnBitwig(Consumer<Pending> handler, long timeoutMs) {
-        Pending p = new Pending(handler);
+        return callOnBitwig(handler, timeoutMs, true);
+    }
+
+    private Resp callOnBitwig(Consumer<Pending> handler, long timeoutMs, boolean preflightRepair) {
+        Pending p = new Pending(handler, preflightRepair);
         synchronized (queueLock) {
             pendingQueue.add(p);
         }
@@ -720,6 +935,42 @@ public final class DrumsMCPExtension extends ControllerExtension {
                 ex -> dispatchVersioned(ex, version, this::handleClipContainer));
         server.createContext("/v1/" + version + "/arranger/clips",
                 ex -> dispatchVersioned(ex, version, this::handleArrangerClips));
+        server.createContext("/v1/" + version + "/arranger/clip/split",
+                ex -> dispatchVersioned(ex, version, this::handleClipSplit));
+        server.createContext("/v1/" + version + "/arranger/clip/comp/split",
+                ex -> dispatchVersioned(ex, version, this::handleCompSplit));
+        server.createContext("/v1/" + version + "/arranger/clip/take/split",
+                ex -> dispatchVersioned(ex, version, this::handleCompSplit));
+        server.createContext("/v1/" + version + "/arranger/clip/comp/take",
+                ex -> dispatchVersioned(ex, version, this::handleCompTake));
+        server.createContext("/v1/" + version + "/arranger/clip/take",
+                ex -> dispatchVersioned(ex, version, this::handleCompTake));
+        server.createContext("/v1/" + version + "/arranger/clip/comp/take/rename",
+                ex -> dispatchVersioned(ex, version, this::handleCompTakeRename));
+        server.createContext("/v1/" + version + "/arranger/clip/take/rename",
+                ex -> dispatchVersioned(ex, version, this::handleCompTakeRename));
+        server.createContext("/v1/" + version + "/arranger/clip/comp/take/tempo",
+                ex -> dispatchVersioned(ex, version, this::handleCompTakeTempo));
+        server.createContext("/v1/" + version + "/arranger/clip/take/tempo",
+                ex -> dispatchVersioned(ex, version, this::handleCompTakeTempo));
+        server.createContext("/v1/" + version + "/arranger/clip/comp/take/setter",
+                ex -> dispatchVersioned(ex, version, this::handleCompTakeSetter));
+        server.createContext("/v1/" + version + "/arranger/clip/comp/take/gain",
+                ex -> dispatchVersioned(ex, version, this::handleCompTakeGain));
+        server.createContext("/v1/" + version + "/arranger/clip/take/gain",
+                ex -> dispatchVersioned(ex, version, this::handleCompTakeGain));
+        server.createContext("/v1/" + version + "/arranger/clip/comp/regions",
+                ex -> dispatchVersioned(ex, version, this::handleCompRegions));
+        server.createContext("/v1/" + version + "/arranger/clip/comp/region",
+                ex -> dispatchVersioned(ex, version, this::handleCompRegion));
+        server.createContext("/v1/" + version + "/arranger/clip/comp/offset",
+                ex -> dispatchVersioned(ex, version, this::handleCompRegion));
+        server.createContext("/v1/" + version + "/arranger/clip/comp/slide",
+                ex -> dispatchVersioned(ex, version, this::handleCompRegion));
+        server.createContext("/v1/" + version + "/arranger/clip/comp/merge",
+                ex -> dispatchVersioned(ex, version, this::handleCompMerge));
+        server.createContext("/v1/" + version + "/host/listeners",
+                ex -> dispatchVersioned(ex, version, this::handleHostListeners));
         server.createContext("/v1/" + version + "/arranger/clip/print",
                 ex -> dispatchVersioned(ex, version, this::handleArrangerPrint));
         server.createContext("/v1/" + version + "/pad/grid",
@@ -766,7 +1017,7 @@ public final class DrumsMCPExtension extends ControllerExtension {
         try {
             handler.handle(ex);
         } catch (Throwable t) {
-            log("DrumsMCP: HTTP error: " + t);
+            log("BitwigMCP: HTTP error: " + t);
             try {
                 respond(ex, 500, err("internal_error", t.getClass().getSimpleName() + ": " + String.valueOf(t.getMessage())));
             } catch (IOException ignored) {
@@ -1064,6 +1315,148 @@ public final class DrumsMCPExtension extends ControllerExtension {
         }
     }
 
+    private static final class ClipFocusState {
+        boolean focusRequested = false;
+        boolean launcherVisibilityRequested = false;
+        boolean timelineVisibilityRequested = false;
+        boolean clipLauncherVisible = false;
+        boolean timelineVisible = false;
+        boolean trackSelectedInEditor = false;
+        boolean trackSelectedInMixer = false;
+        boolean slotSelected = false;
+        boolean slotShownInEditor = false;
+        boolean slotIsSelected = false;
+        boolean detailEditorVisible = false;
+        List<String> warnings = new ArrayList<>();
+    }
+
+    private boolean readClipLauncherVisible() {
+        try {
+            return arranger.isClipLauncherVisible().get();
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private boolean readTimelineVisible() {
+        try {
+            return arranger.isTimelineVisible().get();
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private PanelReflection.State ensureDetailEditorVisibleSync() {
+        return applyPanelsSync(lastPanelState,
+                java.util.Collections.singletonMap("detailEditor", Boolean.TRUE));
+    }
+
+    private boolean detailEditorPanelVisible() {
+        PanelReflection.State state = lastPanelState;
+        if (state == null) return false;
+        PanelReflection.PanelInfo info = state.panels.get("detailEditor");
+        return info != null && Boolean.TRUE.equals(info.visible);
+    }
+
+    private void refreshClipFocusState(ClipLauncherSlotBank slots, int slotIndex, ClipFocusState st) {
+        if (st == null) return;
+        st.clipLauncherVisible = readClipLauncherVisible();
+        st.timelineVisible = readTimelineVisible();
+        if (slots != null && slotIndex >= 0 && slotIndex < slots.getSizeOfBank()) {
+            try {
+                ClipLauncherSlot slot = (ClipLauncherSlot) slots.getItemAt(slotIndex);
+                st.slotIsSelected = slot.isSelected().get();
+            } catch (Throwable ignored) {
+                // best effort
+            }
+        }
+        st.detailEditorVisible = detailEditorPanelVisible();
+    }
+
+    /**
+     * Align the Bitwig UI with a Clip Launcher clip: make the Clip Launcher pane visible,
+     * select the target track in the editor/mixer, select the slot and show the clip in
+     * the detail/note editor (so the piano roll / playhead is visible).
+     */
+    private ClipFocusState focusClipLauncherUi(Track target, ClipLauncherSlotBank slots,
+                                               int slotIndex, boolean ensureLauncherVisible) {
+        ClipFocusState st = new ClipFocusState();
+        st.focusRequested = true;
+        if (ensureLauncherVisible) {
+            try {
+                arranger.isClipLauncherVisible().set(true);
+                st.launcherVisibilityRequested = true;
+            } catch (Throwable t) {
+                st.warnings.add("clip_launcher_visibility_failed");
+            }
+        }
+        if (target != null) {
+            try {
+                target.selectInEditor();
+                st.trackSelectedInEditor = true;
+            } catch (Throwable t) {
+                st.warnings.add("track_select_in_editor_failed");
+            }
+            try {
+                target.selectInMixer();
+                st.trackSelectedInMixer = true;
+            } catch (Throwable t) {
+                st.warnings.add("track_select_in_mixer_failed");
+            }
+        }
+        if (slots != null && slotIndex >= 0 && slotIndex < slots.getSizeOfBank()) {
+            try {
+                slots.select(slotIndex);
+                st.slotSelected = true;
+            } catch (Throwable t) {
+                st.warnings.add("slot_select_failed");
+            }
+            try {
+                slots.showInEditor(slotIndex);
+                st.slotShownInEditor = true;
+            } catch (Throwable t) {
+                st.warnings.add("slot_show_in_editor_failed");
+            }
+        }
+        // The detail/note editor is a separate mutually-exclusive editor sub-panel;
+        // ensure it is visible so the user actually sees the clip notes / playhead.
+        try {
+            lastPanelState = ensureDetailEditorVisibleSync();
+        } catch (Throwable t) {
+            st.warnings.add("detail_editor_visibility_failed");
+        }
+        refreshClipFocusState(slots, slotIndex, st);
+        return st;
+    }
+
+    private static String clipFocusJson(ClipFocusState st) {
+        if (st == null) return "";
+        StringBuilder sb = new StringBuilder();
+        sb.append(",\"focusLauncher\":").append(st.focusRequested);
+        sb.append(",\"clipLauncherVisibilityRequested\":").append(st.launcherVisibilityRequested);
+        sb.append(",\"timelineVisibilityRequested\":").append(st.timelineVisibilityRequested);
+        sb.append(",\"clipLauncherVisible\":").append(st.clipLauncherVisible);
+        sb.append(",\"timelineVisible\":").append(st.timelineVisible);
+        sb.append(",\"trackSelectedInEditor\":").append(st.trackSelectedInEditor);
+        sb.append(",\"trackSelectedInMixer\":").append(st.trackSelectedInMixer);
+        sb.append(",\"slotSelected\":").append(st.slotSelected);
+        sb.append(",\"slotIsSelected\":").append(st.slotIsSelected);
+        sb.append(",\"slotShownInEditor\":").append(st.slotShownInEditor);
+        sb.append(",\"detailEditorVisible\":").append(st.detailEditorVisible);
+        sb.append(",\"focusWarnings\":[");
+        for (int i = 0; i < st.warnings.size(); i++) {
+            if (i > 0) sb.append(',');
+            sb.append(Json.quote(st.warnings.get(i)));
+        }
+        sb.append("]");
+        return sb.toString();
+    }
+
+    private String viewVisibilityJson() {
+        return ",\"clipLauncherVisible\":" + readClipLauncherVisible()
+                + ",\"timelineVisible\":" + readTimelineVisible();
+    }
+
     private interface ClipReady {
         void run(String trackName, ClipLauncherSlot slot, boolean clipExisted) throws Exception;
     }
@@ -1101,6 +1494,14 @@ public final class DrumsMCPExtension extends ControllerExtension {
     }
 
     private void withDrumDevice(int trackIndex, Pending p, Act onReady) {
+        withDrumDeviceAt(trackIndex, -1, p, onReady);
+    }
+
+    /**
+     * Select a specific Drum Machine device on a track (preferredDeviceIndex >= 0) or the
+     * first device with drum pads when preferredDeviceIndex < 0.
+     */
+    private void withDrumDeviceAt(int trackIndex, int preferredDeviceIndex, Pending p, Act onReady) {
         try {
             Track target = (Track) trackBank.getItemAt(trackIndex);
             String trackName = target.name().get();
@@ -1112,11 +1513,19 @@ public final class DrumsMCPExtension extends ControllerExtension {
                     () -> later(p, 200L, () -> {
                         Device found = null;
                         int devCount = kitDeviceBank.getSizeOfBank();
-                        for (int i = 0; i < devCount; i++) {
-                            Device d = (Device) kitDeviceBank.getItemAt(i);
-                            if (d.exists().get() && d.hasDrumPads().get()) {
-                                found = d;
-                                break;
+                        if (preferredDeviceIndex >= 0 && preferredDeviceIndex < devCount) {
+                            Device preferred = (Device) kitDeviceBank.getItemAt(preferredDeviceIndex);
+                            if (preferred.exists().get() && preferred.hasDrumPads().get()) {
+                                found = preferred;
+                            }
+                        }
+                        if (found == null) {
+                            for (int i = 0; i < devCount; i++) {
+                                Device d = (Device) kitDeviceBank.getItemAt(i);
+                                if (d.exists().get() && d.hasDrumPads().get()) {
+                                    found = d;
+                                    break;
+                                }
                             }
                         }
                         if (found == null) {
@@ -1129,15 +1538,20 @@ public final class DrumsMCPExtension extends ControllerExtension {
                                 () -> kitDevice.exists().get() && kitDevice.hasDrumPads().get(),
                                 30L,
                                 () -> {
-                                    // Selecting another Drum Machine can leave the shared pad bank
-                                    // scrolled. Pin the window to channel 0 so getItemAt(i) / key i
-                                    // always refers to the same underlying pad (MIDI note == index).
+                                    // Pin the absolute 128-pad bank to scroll 0 so its item index
+                                    // equals the absolute MIDI key. scrollToChannel() throws on
+                                    // API >= 6 hosts, so use the settable scrollPosition(). Never
+                                    // move the visible 16-pad bank here: its scroll position is
+                                    // the pad page the user is looking at.
                                     try {
-                                        kitPadBank.scrollToChannel(0);
+                                        kitPadAllBank.scrollPosition().set(0);
                                     } catch (Throwable ignored) {
                                         // best effort
                                     }
-                                    later(p, 220L, onReady);
+                                    long pinDeadline = System.currentTimeMillis() + PAD_SCROLL_SETTLE_MS;
+                                    poll(p, pinDeadline, () -> padAllBankScroll() == 0, 30L,
+                                            () -> later(p, 60L, onReady),
+                                            () -> later(p, 60L, onReady));
                                 },
                                 () -> p.complete(504, err("timeout", "timed out focusing drum device")));
                     }),
@@ -1230,6 +1644,27 @@ public final class DrumsMCPExtension extends ControllerExtension {
         return "";
     }
 
+    private String padPlayingJson(Channel pad) {
+        try {
+            Object[] playing = pad.playingNotes().get();
+            if (playing == null || playing.length == 0) return "[]";
+            StringBuilder sb = new StringBuilder("[");
+            boolean first = true;
+            for (Object o : playing) {
+                if (!(o instanceof PlayingNote)) continue;
+                PlayingNote pn = (PlayingNote) o;
+                if (!first) sb.append(',');
+                first = false;
+                sb.append("{\"pitch\":").append(pn.pitch())
+                        .append(",\"velocity\":").append(pn.velocity()).append('}');
+            }
+            sb.append(']');
+            return sb.toString();
+        } catch (Throwable ignored) {
+            return "null";
+        }
+    }
+
     private String padJson(Channel pad, int key) {
         return "{\"key\":" + key
                 + ",\"name\":" + Json.quote(pad.name().get())
@@ -1239,6 +1674,7 @@ public final class DrumsMCPExtension extends ControllerExtension {
                 + ",\"volumeDisplayed\":" + Json.quote(pad.volume().displayedValue().get())
                 + ",\"pan\":" + fmt(pad.pan().value().get())
                 + ",\"panDisplayed\":" + Json.quote(pad.pan().displayedValue().get())
+                + ",\"playing\":" + padPlayingJson(pad)
                 + "}";
     }
 
@@ -1842,6 +2278,71 @@ public final class DrumsMCPExtension extends ControllerExtension {
         respond(ex, r.status, r.body);
     }
 
+    private void handleTrackRename(HttpExchange ex) throws Exception {
+        if (!requireMethod(ex, "POST")) return;
+        Map<String, Object> req = Params.requestMap(ex);
+        final String newName = str(req, "name", "").trim();
+        if (newName.isEmpty()) {
+            respond(ex, 400, err("bad_request", "name is required and must be non-empty"));
+            return;
+        }
+        Resp r = callOnBitwig(p -> {
+            try {
+                final int trackIdx = resolveTrackIndex(req);
+                if (trackIdx < 0) {
+                    p.complete(404, err("track_not_found", "trackName or trackIndex not found"));
+                    return;
+                }
+                Track target = (Track) trackBank.getItemAt(trackIdx);
+                final String beforeName = safeTrackName(target);
+                if (has(req, "expectedName")) {
+                    String expected = str(req, "expectedName", "");
+                    if (!expected.equals(beforeName)) {
+                        p.complete(409, err("precondition_failed", "expectedName '" + expected
+                                + "' does not match track name '" + beforeName + "'"));
+                        return;
+                    }
+                }
+                if ("Master".equalsIgnoreCase(safeTrackType(target))) {
+                    p.complete(400, err("bad_request", "Master track cannot be renamed"));
+                    return;
+                }
+                if (!newName.equals(beforeName)) {
+                    target.name().set(newName);
+                }
+                long deadline = System.currentTimeMillis() + 1500L;
+                poll(p, deadline,
+                        () -> newName.equals(safeTrackName(target)),
+                        40L,
+                        () -> completeTrackRename(p, trackIdx, beforeName, newName, true),
+                        () -> completeTrackRename(p, trackIdx, beforeName, newName, false));
+            } catch (Throwable t) {
+                p.fail(t);
+            }
+        }, 10000L);
+        respond(ex, r.status, r.body);
+    }
+
+    private void completeTrackRename(Pending p, int trackIdx, String beforeName,
+                                     String requestedName, boolean verified) {
+        try {
+            Track t = (Track) trackBank.getItemAt(trackIdx);
+            String afterName = safeTrackName(t);
+            if (!requestedName.equals(afterName)) verified = false;
+            p.complete("{\"ok\":true"
+                    + ",\"trackIndex\":" + trackIdx
+                    + ",\"trackName\":" + Json.quote(afterName)
+                    + ",\"beforeName\":" + Json.quote(beforeName)
+                    + ",\"requestedName\":" + Json.quote(requestedName)
+                    + ",\"track\":" + trackStateJson(trackIdx)
+                    + ",\"verified\":" + verified
+                    + ",\"warnings\":" + (verified ? "[]" : "[\"track_rename_not_settled\"]")
+                    + ",\"undoLabel\":\"Rename Track\"}");
+        } catch (Throwable t) {
+            p.fail(t);
+        }
+    }
+
     // ------------------------------------------------------------------
     // POST /v1/track/group  (group selected tracks into a new group track)
     // ------------------------------------------------------------------
@@ -1992,6 +2493,7 @@ public final class DrumsMCPExtension extends ControllerExtension {
                 CompletableFuture<Void> op = new CompletableFuture<>();
                 try {
                     AudioEventReflection.runOnDocumentThread(() -> {
+                        repairStaleListenersBestEffort();
                         try {
                             TrackGroupReflection.group(targets, loader);
                             op.complete(null);
@@ -2175,6 +2677,7 @@ public final class DrumsMCPExtension extends ControllerExtension {
                 try {
                     final List<Object> groupTargets = List.of(groupTarget);
                     AudioEventReflection.runOnDocumentThread(() -> {
+                        repairStaleListenersBestEffort();
                         try {
                             TrackGroupReflection.ungroup(groupTargets, loader);
                             op.complete(null);
@@ -2345,6 +2848,7 @@ public final class DrumsMCPExtension extends ControllerExtension {
                 CompletableFuture<Void> op = new CompletableFuture<>();
                 try {
                     AudioEventReflection.runOnDocumentThread(() -> {
+                        repairStaleListenersBestEffort();
                         try {
                             TrackGroupReflection.move(movedTargets, sourceParent, targetTarget, mainIndex, 0, loader);
                             op.complete(null);
@@ -2524,6 +3028,19 @@ public final class DrumsMCPExtension extends ControllerExtension {
             respond(ex, 400, err("bad_request", "position must be start, end, before, after, or replace"));
             return;
         }
+        final String presetPathVal = str(req, "presetPath", "").trim();
+        if (!presetPathVal.isEmpty()) {
+            File presetFile = new File(presetPathVal);
+            if (!presetFile.isFile()) {
+                respond(ex, 404, err("preset_not_found", "presetPath does not exist: " + presetPathVal));
+                return;
+            }
+            if (!presetFile.getName().toLowerCase(Locale.ROOT).endsWith(".bwpreset")) {
+                respond(ex, 400, err("bad_request", "presetPath must point to a .bwpreset file"));
+                return;
+            }
+        }
+        final boolean hasPreset = !presetPathVal.isEmpty();
         Resp r = callOnBitwig(p -> {
             try {
                 final int trackIdx = resolveTrackIndex(req);
@@ -2577,9 +3094,14 @@ public final class DrumsMCPExtension extends ControllerExtension {
                 else if (position.equals("after")) expectedDeviceIdx = resolvedDeviceIdx + 1;
                 else expectedDeviceIdx = resolvedDeviceIdx;
                 final int expectedIdx = expectedDeviceIdx;
-                ip.insertBitwigDevice(UUID.fromString(DRUM_MACHINE_DEVICE_ID));
-                long deadline = System.currentTimeMillis() + TRACK_OP_TIMEOUT_MS;
-                later(p, position.equals("replace") ? 180L : 80L, () -> {
+                if (hasPreset) {
+                    ip.insertFile(presetPathVal);
+                } else {
+                    ip.insertBitwigDevice(UUID.fromString(DRUM_MACHINE_DEVICE_ID));
+                }
+                long deadline = System.currentTimeMillis()
+                        + (hasPreset ? PRESET_LOAD_SETTLE_MS : TRACK_OP_TIMEOUT_MS);
+                later(p, hasPreset ? 120L : (position.equals("replace") ? 180L : 80L), () -> {
                     poll(p, deadline,
                             () -> {
                                 if (expectedIdx >= 0 && expectedIdx < trackDeviceBanks[trackIdx].getSizeOfBank()) {
@@ -2607,6 +3129,18 @@ public final class DrumsMCPExtension extends ControllerExtension {
                                         p.complete(500, err("device_insert_failed", "Drum Machine insertion did not produce a drum device"));
                                         return;
                                     }
+                                    if (hasPreset) {
+                                        final int presetDeviceIdx = resultIdx;
+                                        withDrumDeviceAt(trackIdx, presetDeviceIdx, p, () -> {
+                                            try {
+                                                waitForPresetPadsAndRespond(p, trackIdx, trackName,
+                                                        position, presetDeviceIdx, presetPathVal);
+                                            } catch (Throwable t) {
+                                                p.fail(t);
+                                            }
+                                        });
+                                        return;
+                                    }
                                     p.complete("{\"ok\":true"
                                             + ",\"trackIndex\":" + trackIdx
                                             + ",\"trackName\":" + Json.quote(trackName)
@@ -2624,14 +3158,511 @@ public final class DrumsMCPExtension extends ControllerExtension {
             } catch (Throwable t) {
                 p.fail(t);
             }
-        }, 15000L);
+        }, 40000L);
         respond(ex, r.status, r.body);
+    }
+
+    // ------------------------------------------------------------------
+    // Drum Machine kit preset settle / scroll / response helpers
+    // ------------------------------------------------------------------
+
+    private int populatedPadCount() {
+        int count = 0;
+        int allBankSize = kitPadAllBank.getSizeOfBank();
+        for (int i = 0; i < allBankSize; i++) {
+            try {
+                Channel pad = (Channel) kitPadAllBank.getItemAt(i);
+                if (!pad.exists().get()) continue;
+                String nm = pad.name().get();
+                if (nm != null && !nm.isEmpty()) count++;
+            } catch (Throwable ignored) {
+                // skip unreadable pad slots
+            }
+        }
+        return count;
+    }
+
+    private int firstPopulatedPadKey() {
+        int allScroll = padAllBankScroll();
+        int allBankSize = kitPadAllBank.getSizeOfBank();
+        for (int i = 0; i < allBankSize; i++) {
+            try {
+                Channel pad = (Channel) kitPadAllBank.getItemAt(i);
+                if (!pad.exists().get()) continue;
+                String nm = pad.name().get();
+                if (nm != null && !nm.isEmpty()) return clampPadKey(allScroll + i);
+            } catch (Throwable ignored) {
+                // skip unreadable pad slots
+            }
+        }
+        return -1;
+    }
+
+    private String populatedPadSignature() {
+        int allScroll = padAllBankScroll();
+        int allBankSize = kitPadAllBank.getSizeOfBank();
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < allBankSize; i++) {
+            try {
+                Channel pad = (Channel) kitPadAllBank.getItemAt(i);
+                if (!pad.exists().get()) continue;
+                String nm = pad.name().get();
+                if (nm == null || nm.isEmpty()) continue;
+                sb.append(clampPadKey(allScroll + i)).append(':').append(nm).append(';');
+            } catch (Throwable ignored) {
+                // skip unreadable pad slots
+            }
+        }
+        return sb.toString();
+    }
+
+    private String populatedPadsJson() {
+        int allScroll = padAllBankScroll();
+        int allBankSize = kitPadAllBank.getSizeOfBank();
+        StringBuilder sb = new StringBuilder("[");
+        boolean first = true;
+        for (int i = 0; i < allBankSize; i++) {
+            try {
+                Channel pad = (Channel) kitPadAllBank.getItemAt(i);
+                if (!pad.exists().get()) continue;
+                String nm = pad.name().get();
+                if (nm == null || nm.isEmpty()) continue;
+                if (!first) sb.append(',');
+                first = false;
+                sb.append(padJson(pad, clampPadKey(allScroll + i)));
+            } catch (Throwable ignored) {
+                // skip unreadable pad slots
+            }
+        }
+        sb.append(']');
+        return sb.toString();
+    }
+
+    private void waitForPresetPadsAndRespond(Pending p, int trackIdx, String trackName,
+                                             String position, int resultIdx, String presetPath) {
+        final String[] lastSig = {""};
+        final int[] stablePolls = {0};
+        long deadline = System.currentTimeMillis() + PRESET_LOAD_SETTLE_MS;
+        poll(p, deadline,
+                () -> {
+                    String sig = populatedPadSignature();
+                    if (sig.isEmpty()) {
+                        lastSig[0] = "";
+                        stablePolls[0] = 0;
+                        return false;
+                    }
+                    if (sig.equals(lastSig[0])) {
+                        stablePolls[0]++;
+                        return stablePolls[0] >= PRESET_PAD_STABLE_POLLS;
+                    }
+                    lastSig[0] = sig;
+                    stablePolls[0] = 1;
+                    return false;
+                },
+                100L,
+                () -> focusPresetBankAndRespond(p, trackIdx, trackName, position,
+                        resultIdx, presetPath, false),
+                () -> focusPresetBankAndRespond(p, trackIdx, trackName, position,
+                        resultIdx, presetPath, true));
+    }
+
+    private void focusPresetBankAndRespond(Pending p, int trackIdx, String trackName,
+                                           String position, int resultIdx, String presetPath,
+                                           boolean padsTimedOut) {
+        try {
+            final int firstKey = firstPopulatedPadKey();
+            final int bankStart = firstKey >= 0 ? padBankStartForKey(firstKey) : PAD_C1_KEY;
+            // Bring the Drum Machine device panel into the editor before moving the
+            // pad-grid widget, matching the init-rack pad load flow.
+            try {
+                kitDevice.selectInEditor();
+            } catch (Throwable ignored) {
+                // best effort
+            }
+            lastPanelState = ensureDevicePanelVisibleSync();
+            try {
+                kitPadBank.scrollPosition().set(bankStart);
+            } catch (Throwable ignored) {
+                // best effort; reported via pad_bank_scroll_not_settled
+            }
+            final Act respond = () -> {
+                try {
+                    try {
+                        if (firstKey >= 0) {
+                            Channel absPad = absolutePadChannel(firstKey);
+                            if (absPad instanceof DrumPad) {
+                                ((DrumPad) absPad).selectInEditor();
+                            }
+                        }
+                    } catch (Throwable ignored) {
+                        // best effort: focus first populated pad in the editor
+                    }
+                    // Re-assert the bank focus after pad.selectInEditor() (selection can move it).
+                    lastUiPadFocus = focusPadBankUiSync(trackIdx, bankStart);
+                    completePresetResponse(p, trackIdx, trackName, position, resultIdx,
+                            presetPath, bankStart, padsTimedOut);
+                } catch (Throwable t) {
+                    p.fail(t);
+                }
+            };
+            long deadline = System.currentTimeMillis() + PAD_SCROLL_SETTLE_MS;
+            poll(p, deadline, () -> padBankScroll() == bankStart, 40L,
+                    () -> focusPadBankUiAsync(p, trackIdx, bankStart, 0,
+                            System.currentTimeMillis() + PAD_UI_FOCUS_SETTLE_MS, respond),
+                    respond);
+        } catch (Throwable t) {
+            p.fail(t);
+        }
+    }
+
+    private void completePresetResponse(Pending p, int trackIdx, String trackName,
+                                        String position, int resultIdx, String presetPath,
+                                        int bankStart, boolean padsTimedOut) {
+        String presetName = "";
+        try {
+            presetName = kitDevice.presetName().get();
+        } catch (Throwable ignored) {
+            // best effort
+        }
+        int scrollPos = padBankScroll();
+        int bankEnd = Math.min(bankStart + PAD_BANK_SIZE - 1, CLIP_GRID_HEIGHT - 1);
+        int padCount = populatedPadCount();
+        boolean settled = scrollPos == bankStart;
+        List<String> warnings = new ArrayList<>();
+        if (padsTimedOut) warnings.add("preset_pads_not_settled");
+        if (padCount == 0) warnings.add("preset_pads_empty");
+        if (!settled) warnings.add("pad_bank_scroll_not_settled");
+        if (lastUiPadFocus != null && lastUiPadFocus.widgetFound && !lastUiPadFocus.focused) {
+            warnings.add("drum_ui_bank_not_focused");
+        }
+        boolean verified = padCount > 0 && settled;
+        StringBuilder warnJson = new StringBuilder("[");
+        for (int i = 0; i < warnings.size(); i++) {
+            if (i > 0) warnJson.append(',');
+            warnJson.append(Json.quote(warnings.get(i)));
+        }
+        warnJson.append(']');
+        p.complete("{\"ok\":true"
+                + ",\"trackIndex\":" + trackIdx
+                + ",\"trackName\":" + Json.quote(trackName)
+                + ",\"position\":" + Json.quote(position)
+                + ",\"deviceIndex\":" + resultIdx
+                + ",\"presetPath\":" + Json.quote(presetPath)
+                + ",\"presetName\":" + Json.quote(presetName)
+                + ",\"device\":" + deviceSummaryJson(trackIdx, resultIdx)
+                + ",\"track\":" + trackSummaryJson(trackIdx)
+                + ",\"padScrollPosition\":" + scrollPos
+                + ",\"bankStart\":" + bankStart
+                + ",\"bankEnd\":" + bankEnd
+                + ",\"padBankSize\":" + PAD_BANK_SIZE
+                + ",\"settled\":" + settled
+                + ",\"padCount\":" + padCount
+                + ",\"pads\":" + populatedPadsJson()
+                + ",\"verified\":" + verified
+                + uiFocusJson(lastUiPadFocus)
+                + uiPanelsJson(lastPanelState)
+                + ",\"warnings\":" + warnJson
+                + ",\"undoLabel\":" + Json.quote(position.equals("replace") ? "Replace Device" : "Insert Drum Machine")
+                + "}");
+    }
+
+    // ------------------------------------------------------------------
+    // Drum pad bank/scroll helpers
+    // ------------------------------------------------------------------
+
+    /** Clamp an absolute pad key to 0..127. */
+    private static int clampPadKey(int key) {
+        return Math.max(0, Math.min(CLIP_GRID_HEIGHT - 1, key));
+    }
+
+    /**
+     * Start (absolute MIDI key) of the 16-pad Drum Machine bank containing {@code key}.
+     * Banks from C1 upward align to C1 (36): 36..51 is the default C1 bank, 52..67 the next
+     * one, and so on (the last bank is clamped to 112..127 so it fits the 128 pad channels).
+     * Keys below C1 fall into the aligned banks below C1, clamped so a bank starts at >= 0.
+     */
+    private static int padBankStartForKey(int key) {
+        int k = clampPadKey(key);
+        if (k >= PAD_C1_KEY) {
+            int start = PAD_C1_KEY + ((k - PAD_C1_KEY) / PAD_BANK_SIZE) * PAD_BANK_SIZE;
+            return Math.min(start, CLIP_GRID_HEIGHT - PAD_BANK_SIZE);
+        }
+        int start = PAD_C1_KEY - (((PAD_C1_KEY - k) + PAD_BANK_SIZE - 1) / PAD_BANK_SIZE) * PAD_BANK_SIZE;
+        return Math.max(0, start);
+    }
+
+    /** Absolute key of the first pad visible in the 16-pad bank (-1 if unavailable). */
+    private int padBankScroll() {
+        try {
+            return kitPadBank.channelScrollPosition().get();
+        } catch (Throwable ignored) {
+            return -1;
+        }
+    }
+
+    /** Scroll position of the absolute 128-pad bank (0 whenever it spans all 128 pads). */
+    private int padAllBankScroll() {
+        try {
+            return Math.max(0, kitPadAllBank.channelScrollPosition().get());
+        } catch (Throwable ignored) {
+            return 0;
+        }
+    }
+
+    /** Absolute MIDI key of bank item {@code itemPos} in the visible 16-pad bank. */
+    private int visiblePadKey(int itemPos) {
+        int scroll = padBankScroll();
+        if (scroll < 0) return -1;
+        return clampPadKey(scroll + itemPos);
+    }
+
+    /** Bank item position in the absolute 128-pad bank for an absolute MIDI key. */
+    private int absPadItemPos(int absKey) {
+        return clampPadKey(absKey) - padAllBankScroll();
+    }
+
+    /** Pad proxy for an absolute MIDI key from the absolute 128-pad bank (null if out of range). */
+    private Channel absolutePadChannel(int absKey) {
+        int pos = absPadItemPos(absKey);
+        if (pos < 0 || pos >= kitPadAllBank.getSizeOfBank()) return null;
+        return (Channel) kitPadAllBank.getItemAt(pos);
+    }
+
+    /** Device bank attached to an absolute pad key (positions match the absolute bank items). */
+    private DeviceBank padDeviceBankForKey(int absKey) {
+        int pos = absPadItemPos(absKey);
+        return pos >= 0 && pos < kitPadDeviceBanks.length ? kitPadDeviceBanks[pos] : null;
+    }
+
+    /** Remote-control pages attached to an absolute pad key. */
+    private CursorRemoteControlsPage[] padRemoteControlsForKey(int absKey) {
+        int pos = absPadItemPos(absKey);
+        return pos >= 0 && pos < kitPadRemoteControls.length ? kitPadRemoteControls[pos] : null;
+    }
+
+    /**
+     * Internal Drum Machine device model target used by PadFocusReflection. The target is
+     * the same internal device object ({@code hYc}) that reflection probes unwrap from a
+     * device proxy; {@code v3W(rsD)} on it resolves the {@code MsB} drum model that holds
+     * the live pad-grid UI widget listener.
+     */
+    private Object kitDeviceReflectionTarget(int trackIdx) {
+        try {
+            DeviceBank db = trackIdx >= 0 && trackIdx < trackDeviceBanks.length
+                    ? trackDeviceBanks[trackIdx] : null;
+            if (db != null) {
+                for (int i = 0; i < db.getSizeOfBank(); i++) {
+                    Device d = (Device) db.getItemAt(i);
+                    if (!d.exists().get() || !d.hasDrumPads().get()) continue;
+                    Object target = AudioEventReflection.trackTarget(d);
+                    if (target != null) return target;
+                }
+            }
+        } catch (Throwable ignored) {
+            // fall back to the cursor device below
+        }
+        try {
+            if (kitDevice.exists().get()) {
+                Object target = AudioEventReflection.trackTarget(kitDevice);
+                if (target != null) return target;
+            }
+        } catch (Throwable ignored) {
+            // best effort
+        }
+        return null;
+    }
+
+    private PadFocusReflection.FocusResult focusPadBankUiSync(int trackIdx, int bankStart) {
+        Object target = kitDeviceReflectionTarget(trackIdx);
+        if (target == null) {
+            return PadFocusReflection.FocusResult.error("device_target_unavailable");
+        }
+        try {
+            return DocumentThread.await(() -> PadFocusReflection.focusBank(target, bankStart), 1500L);
+        } catch (Throwable t) {
+            return PadFocusReflection.FocusResult.error(t);
+        }
+    }
+
+    /**
+     * Ensures the Drum Machine device panel toggle is visible. Uses the same document
+     * widget toggle state read/write as the top-bar Device Panel icon; safe to call when
+     * the panel is already visible (no-op). Runs on Bitwig's document thread.
+     */
+    private PanelReflection.State ensureDevicePanelVisibleSync() {
+        return applyPanelsSync(null,
+                java.util.Collections.singletonMap("devices", Boolean.TRUE));
+    }
+
+    private PanelReflection.State inspectPanelsSync() {
+        try {
+            return DocumentThread.await(() -> PanelReflection.inspect(application), 1500L);
+        } catch (Throwable t) {
+            PanelReflection.State s = new PanelReflection.State();
+            s.error = t.getClass().getSimpleName() + ": " + String.valueOf(t.getMessage());
+            return s;
+        }
+    }
+
+    private PanelReflection.State applyPanelsSync(PanelReflection.State fallback,
+                                                 Map<String, Boolean> requested) {
+        try {
+            return DocumentThread.await(() -> PanelReflection.setPanels(application, requested), 1500L);
+        } catch (Throwable t) {
+            PanelReflection.State s = new PanelReflection.State();
+            s.error = t.getClass().getSimpleName() + ": " + String.valueOf(t.getMessage());
+            if (fallback != null) s.panels.putAll(fallback.panels);
+            return s;
+        }
+    }
+
+    private static String panelsJson(PanelReflection.State state) {
+        if (state == null) return "{}";
+        StringBuilder sb = new StringBuilder("{");
+        boolean first = true;
+        for (Map.Entry<String, PanelReflection.PanelInfo> e : state.panels.entrySet()) {
+            PanelReflection.PanelInfo info = e.getValue();
+            if (!first) sb.append(',');
+            first = false;
+            sb.append(Json.quote(e.getKey())).append(":{");
+            sb.append("\"visible\":").append(info.visible == null ? "null" : info.visible);
+            sb.append(",\"known\":").append(info.known);
+            sb.append(",\"className\":").append(Json.quote(info.className));
+            sb.append(",\"name\":").append(Json.quote(info.descriptorName));
+            sb.append(",\"error\":").append(Json.quote(info.error));
+            sb.append('}');
+        }
+        sb.append('}');
+        return sb.toString();
+    }
+
+    private static String uiPanelsJson(PanelReflection.State state) {
+        PanelReflection.PanelInfo dev = state == null ? null : state.panels.get("devices");
+        StringBuilder sb = new StringBuilder();
+        sb.append(",\"devicePanelVisible\":")
+                .append(dev == null || dev.visible == null ? "null" : dev.visible);
+        sb.append(",\"devicePanelKnown\":").append(dev != null && dev.known);
+        sb.append(",\"panelUiError\":")
+                .append(Json.quote(state == null ? "" : state.error));
+        return sb.toString();
+    }
+
+    private PadFocusReflection.FocusResult inspectPadBankUiSync(int trackIdx) {
+        Object target = kitDeviceReflectionTarget(trackIdx);
+        if (target == null) {
+            return PadFocusReflection.FocusResult.error("device_target_unavailable");
+        }
+        try {
+            return DocumentThread.await(() -> PadFocusReflection.inspect(target), 1200L);
+        } catch (Throwable t) {
+            return PadFocusReflection.FocusResult.error(t);
+        }
+    }
+
+    /**
+     * Schedules the pad-grid UI widget focus on Bitwig's document/event-dispatch thread
+     * and retries briefly while the device panel/widget is being created after
+     * selectInEditor(). Never blocks the control-surface thread.
+     */
+    private void focusPadBankUiAsync(Pending p, int trackIdx, int bankStart, int attempt,
+                                     long deadline, Act onDone) {
+        Object target = kitDeviceReflectionTarget(trackIdx);
+        if (target == null) {
+            lastUiPadFocus = PadFocusReflection.FocusResult.error("device_target_unavailable");
+            try {
+                onDone.run();
+            } catch (Throwable t) {
+                p.fail(t);
+            }
+            return;
+        }
+        final CompletableFuture<PadFocusReflection.FocusResult> done = new CompletableFuture<>();
+        try {
+            AudioEventReflection.runOnDocumentThread(() -> {
+                try {
+                    done.complete(PadFocusReflection.focusBank(target, bankStart));
+                } catch (Throwable t) {
+                    done.complete(PadFocusReflection.FocusResult.error(t));
+                }
+            });
+        } catch (Throwable t) {
+            lastUiPadFocus = PadFocusReflection.FocusResult.error(t);
+            try {
+                onDone.run();
+            } catch (Throwable e) {
+                p.fail(e);
+            }
+            return;
+        }
+        long stepDeadline = Math.min(deadline, System.currentTimeMillis() + 800L);
+        poll(p, stepDeadline, done::isDone, 25L, () -> {
+            try {
+                PadFocusReflection.FocusResult res = done.get();
+                lastUiPadFocus = res;
+                if ((!res.widgetFound || !res.focused) && attempt < 10
+                        && System.currentTimeMillis() < deadline) {
+                    later(p, 120L, () -> focusPadBankUiAsync(p, trackIdx, bankStart, attempt + 1, deadline, onDone));
+                    return;
+                }
+                onDone.run();
+            } catch (Throwable t) {
+                p.fail(t);
+            }
+        }, () -> {
+            if (attempt < 10 && System.currentTimeMillis() < deadline) {
+                later(p, 120L, () -> focusPadBankUiAsync(p, trackIdx, bankStart, attempt + 1, deadline, onDone));
+                return;
+            }
+            lastUiPadFocus = PadFocusReflection.FocusResult.error("ui_focus_timeout");
+            try {
+                onDone.run();
+            } catch (Throwable t) {
+                p.fail(t);
+            }
+        });
+    }
+
+    private static String uiFocusJson(PadFocusReflection.FocusResult f) {
+        StringBuilder sb = new StringBuilder();
+        sb.append(",\"uiPadModelFound\":").append(f != null && f.modelFound);
+        sb.append(",\"uiPadModelClass\":").append(Json.quote(f == null ? "" : f.modelClass));
+        sb.append(",\"uiPadListenerCount\":").append(f == null ? 0 : f.listenerCount);
+        sb.append(",\"uiPadWidgetFound\":").append(f != null && f.widgetFound);
+        sb.append(",\"uiPadBankFocused\":").append(f != null && f.focused);
+        sb.append(",\"uiPadWidgetCount\":").append(f == null ? 0 : f.widgetCount);
+        sb.append(",\"uiPadScrollBefore\":").append(f == null ? -1 : f.beforeScroll);
+        sb.append(",\"uiPadScrollAfter\":").append(f == null ? -1 : f.afterScroll);
+        sb.append(",\"uiPadVisibleColumns\":").append(f == null ? -1 : f.visibleColumns);
+        sb.append(",\"uiPadVisibleRows\":").append(f == null ? -1 : f.visibleRows);
+        sb.append(",\"uiFocusError\":").append(Json.quote(f == null ? "" : f.error));
+        return sb.toString();
+    }
+
+    /**
+     * Scroll the visible 16-pad bank to the bank containing {@code absKey}, poll until the
+     * controller scroll settles, then move the Drum Machine UI pad-grid widget's focused
+     * bank (drum_pads_scroller_widget scroll_position) to the same bank.
+     */
+    private void scrollToPadBankForKey(Pending p, int trackIdx, int absKey, Act onSettled, Act onTimeout) {
+        final int bankStart = padBankStartForKey(absKey);
+        try {
+            // ChannelBank.scrollToChannel() is deprecated and throws on API >= 6 hosts;
+            // scrollPosition() is the supported settable scroll target (clamped by Bitwig).
+            kitPadBank.scrollPosition().set(bankStart);
+        } catch (Throwable t) {
+            p.fail(t);
+            return;
+        }
+        long deadline = System.currentTimeMillis() + PAD_SCROLL_SETTLE_MS;
+        poll(p, deadline, () -> padBankScroll() == bankStart, 40L, () -> {
+            focusPadBankUiAsync(p, trackIdx, bankStart, 0,
+                    System.currentTimeMillis() + PAD_UI_FOCUS_SETTLE_MS, onSettled);
+        }, onTimeout);
     }
 
     private String padSamplerSample(int padKey) {
         try {
-            DeviceBank db = padKey >= 0 && padKey < kitPadDeviceBanks.length
-                    ? kitPadDeviceBanks[padKey] : null;
+            DeviceBank db = padDeviceBankForKey(padKey);
             if (db == null) return "";
             for (int d = 0; d < db.getSizeOfBank(); d++) {
                 Device dev = (Device) db.getItemAt(d);
@@ -2651,8 +3682,7 @@ public final class DrumsMCPExtension extends ControllerExtension {
 
     private String padDevicesJson(int padKey) {
         try {
-            DeviceBank db = padKey >= 0 && padKey < kitPadDeviceBanks.length
-                    ? kitPadDeviceBanks[padKey] : null;
+            DeviceBank db = padDeviceBankForKey(padKey);
             if (db == null) return "[]";
             StringBuilder sb = new StringBuilder("[");
             boolean first = true;
@@ -2733,13 +3763,17 @@ public final class DrumsMCPExtension extends ControllerExtension {
                 }
                 withDrumDevice(trackIdx, p, () -> {
                     try {
+                        // Resolve the absolute MIDI key first (0..127) using the absolute
+                        // 128-pad bank, whose item positions track absolute keys regardless
+                        // of where the visible pad page is scrolled.
                         int resolvedKey = padKeyVal;
                         if (!hasPadKey) {
                             resolvedKey = -1;
-                            for (int i = 0; i < kitPadBank.getSizeOfBank(); i++) {
-                                Channel c = (Channel) kitPadBank.getItemAt(i);
+                            int allScroll = padAllBankScroll();
+                            for (int i = 0; i < kitPadAllBank.getSizeOfBank(); i++) {
+                                Channel c = (Channel) kitPadAllBank.getItemAt(i);
                                 if (c.exists().get() && padNameVal.equalsIgnoreCase(c.name().get())) {
-                                    resolvedKey = i;
+                                    resolvedKey = clampPadKey(allScroll + i);
                                     break;
                                 }
                             }
@@ -2748,61 +3782,332 @@ public final class DrumsMCPExtension extends ControllerExtension {
                                 return;
                             }
                         }
-                        Channel channel = (Channel) kitPadBank.getItemAt(resolvedKey);
-                        if (!(channel instanceof DrumPad)) {
-                            p.complete(409, err("pad_not_supported", "pad " + resolvedKey + " does not expose DrumPad insertionPoint"));
-                            return;
+                        final int padKey = clampPadKey(resolvedKey);
+                        final int bankStart = padBankStartForKey(padKey);
+                        // Open/focus the Drum Machine panel first so its live pad-grid widget
+                        // exists and is visible when we move the UI focus to the target bank.
+                        try {
+                            kitDevice.selectInEditor();
+                        } catch (Throwable ignored) {
+                            // best effort
                         }
-                        final int padKey = resolvedKey;
-                        DrumPad pad = (DrumPad) channel;
-                        final boolean existedBefore = pad.exists().get();
-                        final String nameBefore = existedBefore ? pad.name().get() : "";
-                        if (existedBefore && !overwrite) {
-                            p.complete(409, err("pad_occupied", "pad " + padKey + " ('" + nameBefore
-                                    + "') already has content; choose a free pad or pass overwrite=true to replace its sampler sample"));
-                            return;
-                        }
-                        final String sampleNameBefore = padSamplerSample(padKey);
-                        final String devicesBefore = padDevicesJson(padKey);
-                        InsertionPoint ip = pad.insertionPoint();
-                        if (ip == null) {
-                            p.complete(409, err("pad_not_available", "pad " + padKey + " has no insertion point (pad does not exist)"));
-                            return;
-                        }
-                        ip.insertFile(samplePath);
-                        later(p, 450L, () -> {
+                        lastPanelState = ensureDevicePanelVisibleSync();
+                        // Scroll the visible 16-pad bank to the bank containing the target pad
+                        // (the C1 bank 36..51 by default, or the 16-pad bank containing an
+                        // explicit key), wait for the scroll position to settle, and move the
+                        // Drum Machine UI pad-grid widget to the same bank before indexing/
+                        // inserting, so the controller view and the UI agree.
+                        scrollToPadBankForKey(p, trackIdx, padKey, () -> {
                             try {
-                                boolean existsAfter = pad.exists().get();
-                                String nameAfter = existsAfter ? pad.name().get() : "";
-                                String sampleNameAfter = padSamplerSample(padKey);
-                                String devicesAfter = padDevicesJson(padKey);
-                                boolean sampleApplied = !sampleNameAfter.isEmpty()
-                                        && (sampleNameAfter.equalsIgnoreCase(sampleFile.getName())
-                                        || (!existedBefore && !sampleNameAfter.isEmpty())
-                                        || (existedBefore && !sampleNameAfter.equals(sampleNameBefore)));
-                                boolean verified = existsAfter && sampleApplied;
-                                p.complete("{\"ok\":true"
-                                        + ",\"trackIndex\":" + trackIdx
-                                        + ",\"trackName\":" + Json.quote(trackName)
-                                        + ",\"padKey\":" + padKey
-                                        + ",\"samplePath\":" + Json.quote(sampleFile.getAbsolutePath())
-                                        + ",\"overwrite\":" + overwrite
-                                        + ",\"padExistedBefore\":" + existedBefore
-                                        + ",\"padExistsAfter\":" + existsAfter
-                                        + ",\"nameBefore\":" + Json.quote(nameBefore)
-                                        + ",\"nameAfter\":" + Json.quote(nameAfter)
-                                        + ",\"sampleNameBefore\":" + Json.quote(sampleNameBefore)
-                                        + ",\"sampleNameAfter\":" + Json.quote(sampleNameAfter)
-                                        + ",\"devicesBefore\":" + devicesBefore
-                                        + ",\"devicesAfter\":" + devicesAfter
-                                        + ",\"pad\":" + padJson(pad, padKey)
-                                        + ",\"verified\":" + verified
-                                        + ",\"warnings\":" + (verified ? "[]" : "[\"sample_name_not_confirmed\"]")
-                                        + ",\"undoLabel\":\"Load Sample to Drum Pad\"}");
+                                int itemPos = absPadItemPos(padKey);
+                                if (itemPos < 0 || itemPos >= kitPadAllBank.getSizeOfBank()) {
+                                    p.complete(500, err("internal_error", "absolute pad position out of range for key " + padKey));
+                                    return;
+                                }
+                                Channel channel = (Channel) kitPadAllBank.getItemAt(itemPos);
+                                if (!(channel instanceof DrumPad)) {
+                                    p.complete(409, err("pad_not_supported", "pad " + padKey + " does not expose DrumPad insertionPoint"));
+                                    return;
+                                }
+                                final DrumPad pad = (DrumPad) channel;
+                                final boolean existedBefore = pad.exists().get();
+                                final String nameBefore = existedBefore ? pad.name().get() : "";
+                                if (existedBefore && !overwrite) {
+                                    p.complete(409, err("pad_occupied", "pad " + padKey + " ('" + nameBefore
+                                            + "') already has content; choose a free pad or pass overwrite=true to replace its sampler sample"));
+                                    return;
+                                }
+                                final String sampleNameBefore = padSamplerSample(padKey);
+                                final String devicesBefore = padDevicesJson(padKey);
+                                InsertionPoint ip = pad.insertionPoint();
+                                if (ip == null) {
+                                    p.complete(409, err("pad_not_available", "pad " + padKey + " has no insertion point (pad does not exist)"));
+                                    return;
+                                }
+                                ip.insertFile(samplePath);
+                                // Materializing a brand-new pad + Sampler on an empty init rack
+                                // takes longer than a fixed sleep; poll until the pad exists, a
+                                // device exposes a sample name and the pad name is populated.
+                                long settleDeadline = System.currentTimeMillis() + PAD_LOAD_SETTLE_MS;
+                                poll(p, settleDeadline, () -> {
+                                    if (!pad.exists().get()) return false;
+                                    String sn = padSamplerSample(padKey);
+                                    if (sn == null || sn.isEmpty()) return false;
+                                    String nm = pad.name().get();
+                                    return nm != null && !nm.isEmpty();
+                                }, 50L, () -> {
+                                    try {
+                                        finishPadSampleLoad(p, trackIdx, trackName, padKey, bankStart, pad,
+                                                nameBefore, sampleFile, sampleNameBefore, devicesBefore,
+                                                existedBefore, overwrite);
+                                    } catch (Throwable t) {
+                                        p.fail(t);
+                                    }
+                                }, () -> {
+                                    try {
+                                        finishPadSampleLoad(p, trackIdx, trackName, padKey, bankStart, pad,
+                                                nameBefore, sampleFile, sampleNameBefore, devicesBefore,
+                                                existedBefore, overwrite);
+                                    } catch (Throwable t) {
+                                        p.fail(t);
+                                    }
+                                });
                             } catch (Throwable t) {
                                 p.fail(t);
                             }
-                        });
+                        }, () -> p.complete(504, err("scroll_timeout",
+                                "timed out waiting for the Drum Machine pad bank to scroll to " + bankStart
+                                        + " (current " + padBankScroll() + ")")));
+                    } catch (Throwable t) {
+                        p.fail(t);
+                    }
+                });
+            } catch (Throwable t) {
+                p.fail(t);
+            }
+        }, 30000L);
+        respond(ex, r.status, r.body);
+    }
+
+    private void finishPadSampleLoad(Pending p, int trackIdx, String trackName, int padKey, int bankStart,
+                                     DrumPad pad, String nameBefore, File sampleFile,
+                                     String sampleNameBefore, String devicesBefore,
+                                     boolean existedBefore, boolean overwrite) {
+        boolean existsAfter = pad.exists().get();
+        String nameAfter = existsAfter ? pad.name().get() : "";
+        String sampleNameAfter = padSamplerSample(padKey);
+        String devicesAfter = padDevicesJson(padKey);
+        boolean sampleApplied = !sampleNameAfter.isEmpty()
+                && (sampleNameAfter.equalsIgnoreCase(sampleFile.getName())
+                || (!existedBefore && !sampleNameAfter.isEmpty())
+                || (existedBefore && !sampleNameAfter.equals(sampleNameBefore)));
+        boolean verified = existsAfter && sampleApplied;
+        boolean padCreated = !existedBefore && existsAfter;
+        boolean focused = false;
+        boolean deviceFocused = false;
+        try {
+            kitDevice.selectInEditor();
+            deviceFocused = true;
+        } catch (Throwable ignored) {
+            // best effort: bring the Drum Machine device panel into the editor
+        }
+        try {
+            pad.selectInEditor();
+            focused = true;
+        } catch (Throwable ignored) {
+            // best effort: focusing the pad brings its bank into the Drum Machine editor
+        }
+        // Re-assert the UI pad-grid bank after pad.selectInEditor() (selection can move
+        // the UI) and report the widget readback.
+        lastUiPadFocus = focusPadBankUiSync(trackIdx, bankStart);
+        PadFocusReflection.FocusResult uiFocus = lastUiPadFocus;
+        int scrollPos = padBankScroll();
+        List<String> warnings = new ArrayList<>();
+        if (!sampleApplied) warnings.add("sample_name_not_confirmed");
+        if (scrollPos != bankStart) warnings.add("pad_bank_scroll_not_settled");
+        if (!focused) warnings.add("pad_select_in_editor_failed");
+        if (uiFocus != null && uiFocus.widgetFound && !uiFocus.focused) {
+            warnings.add("drum_ui_bank_not_focused");
+        }
+        StringBuilder warnJson = new StringBuilder("[");
+        for (int i = 0; i < warnings.size(); i++) {
+            if (i > 0) warnJson.append(',');
+            warnJson.append(Json.quote(warnings.get(i)));
+        }
+        warnJson.append(']');
+        p.complete("{\"ok\":true"
+                + ",\"trackIndex\":" + trackIdx
+                + ",\"trackName\":" + Json.quote(trackName)
+                + ",\"padKey\":" + padKey
+                + ",\"bankStart\":" + bankStart
+                + ",\"bankEnd\":" + Math.min(bankStart + PAD_BANK_SIZE - 1, CLIP_GRID_HEIGHT - 1)
+                + ",\"padScrollPosition\":" + scrollPos
+                + ",\"samplePath\":" + Json.quote(sampleFile.getAbsolutePath())
+                + ",\"overwrite\":" + overwrite
+                + ",\"padExistedBefore\":" + existedBefore
+                + ",\"padExistsAfter\":" + existsAfter
+                + ",\"padCreated\":" + padCreated
+                + ",\"padFocused\":" + focused
+                + ",\"deviceFocused\":" + deviceFocused
+                + ",\"nameBefore\":" + Json.quote(nameBefore)
+                + ",\"nameAfter\":" + Json.quote(nameAfter)
+                + ",\"sampleNameBefore\":" + Json.quote(sampleNameBefore)
+                + ",\"sampleNameAfter\":" + Json.quote(sampleNameAfter)
+                + ",\"devicesBefore\":" + devicesBefore
+                + ",\"devicesAfter\":" + devicesAfter
+                + ",\"pad\":" + padJson(pad, padKey)
+                + ",\"verified\":" + verified
+                + uiFocusJson(uiFocus)
+                + uiPanelsJson(lastPanelState)
+                + ",\"warnings\":" + warnJson
+                + ",\"undoLabel\":\"Load Sample to Drum Pad\"}");
+    }
+
+    // ------------------------------------------------------------------
+    // GET /v1/track/drum-pad/triggers (note-on latch from pad note observers)
+    // ------------------------------------------------------------------
+
+    private void handlePadTriggers(HttpExchange ex) throws Exception {
+        if (!requireMethod(ex, "GET")) return;
+        Map<String, Object> req = Params.requestMap(ex);
+        final boolean hasPadKey = has(req, "padKey");
+        final int padKeyVal = hasPadKey ? integer(req, "padKey", -1) : -1;
+        if (hasPadKey && (padKeyVal < 0 || padKeyVal >= CLIP_GRID_HEIGHT)) {
+            respond(ex, 400, err("bad_request", "padKey must be 0.." + (CLIP_GRID_HEIGHT - 1)));
+            return;
+        }
+        final boolean clear = bool(req, "clear", false);
+        long now = System.nanoTime();
+        StringBuilder triggers = new StringBuilder("[");
+        boolean first = true;
+        boolean triggered = false;
+        long count = 0;
+        long lastVelocity = 0;
+        long lastAgeMs = -1;
+        for (Map.Entry<Integer, long[]> e : new java.util.TreeMap<>(padTriggerLatch).entrySet()) {
+            long[] v = e.getValue();
+            if (!first) triggers.append(',');
+            first = false;
+            long ageMs = (now - v[0]) / 1_000_000L;
+            triggers.append("{\"padKey\":").append(e.getKey())
+                    .append(",\"count\":").append(v[2])
+                    .append(",\"velocity\":").append(v[1])
+                    .append(",\"ageMs\":").append(ageMs)
+                    .append('}');
+            if (!hasPadKey || e.getKey() == padKeyVal) {
+                triggered = true;
+                count = v[2];
+                lastVelocity = v[1];
+                lastAgeMs = ageMs;
+            }
+        }
+        triggers.append(']');
+        if (clear) {
+            if (hasPadKey) padTriggerLatch.remove(padKeyVal);
+            else padTriggerLatch.clear();
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append("{\"ok\":true");
+        sb.append(",\"triggered\":").append(triggered);
+        if (hasPadKey) sb.append(",\"padKey\":").append(padKeyVal);
+        sb.append(",\"count\":").append(count);
+        sb.append(",\"lastVelocity\":").append(lastVelocity);
+        sb.append(",\"lastAgeMs\":").append(lastAgeMs);
+        sb.append(",\"clear\":").append(clear);
+        sb.append(",\"triggers\":").append(triggers);
+        sb.append('}');
+        respond(ex, 200, sb.toString());
+    }
+
+    // ------------------------------------------------------------------
+    // POST /v1/track/drum-pad/scroll (move the visible 16-pad bank)
+    // ------------------------------------------------------------------
+
+    private void handlePadScroll(HttpExchange ex) throws Exception {
+        if (!requireMethod(ex, "POST")) return;
+        Map<String, Object> req = Params.requestMap(ex);
+        final boolean hasPadKey = has(req, "padKey");
+        final int padKeyVal = hasPadKey ? integer(req, "padKey", -1) : -1;
+        final boolean hasBankStart = has(req, "bankStart");
+        final int bankStartVal = hasBankStart ? integer(req, "bankStart", -1) : -1;
+        if (!hasPadKey && !hasBankStart) {
+            respond(ex, 400, err("bad_request", "padKey or bankStart is required"));
+            return;
+        }
+        if (hasPadKey && (padKeyVal < 0 || padKeyVal >= CLIP_GRID_HEIGHT)) {
+            respond(ex, 400, err("bad_request", "padKey must be 0.." + (CLIP_GRID_HEIGHT - 1)));
+            return;
+        }
+        final int requestedBankStart;
+        if (hasPadKey) {
+            requestedBankStart = padBankStartForKey(padKeyVal);
+            if (hasBankStart && bankStartVal != requestedBankStart) {
+                respond(ex, 400, err("bad_request", "bankStart " + bankStartVal
+                        + " does not match the bank containing padKey " + padKeyVal
+                        + " (expected " + requestedBankStart + ")"));
+                return;
+            }
+        } else {
+            int maxStart = CLIP_GRID_HEIGHT - PAD_BANK_SIZE;
+            if (bankStartVal < 0 || bankStartVal > maxStart) {
+                respond(ex, 400, err("bad_request", "bankStart must be 0.." + maxStart));
+                return;
+            }
+            requestedBankStart = bankStartVal;
+        }
+        Resp r = callOnBitwig(p -> {
+            try {
+                final int trackIdx = resolveTrackIndex(req);
+                if (trackIdx < 0) {
+                    p.complete(404, err("track_not_found", "trackName or trackIndex not found"));
+                    return;
+                }
+                final String trackName = safeTrackName((Track) trackBank.getItemAt(trackIdx));
+                withDrumDevice(trackIdx, p, () -> {
+                    try {
+                        final int bankStart = requestedBankStart;
+                        // Bring the Drum Machine panel into the editor so the pad-grid UI
+                        // widget exists and can follow the scrolled bank.
+                        try {
+                            kitDevice.selectInEditor();
+                        } catch (Throwable ignored) {
+                            // best effort
+                        }
+                        lastPanelState = ensureDevicePanelVisibleSync();
+                        try {
+                            // scrollToChannel() is deprecated and throws on API >= 6 hosts;
+                            // scrollPosition() is the supported settable scroll target.
+                            kitPadBank.scrollPosition().set(bankStart);
+                        } catch (Throwable t) {
+                            p.fail(t);
+                            return;
+                        }
+                        long deadline = System.currentTimeMillis() + PAD_SCROLL_SETTLE_MS;
+                        poll(p, deadline, () -> padBankScroll() == bankStart, 40L, () -> {
+                            try {
+                                // Also move the Drum Machine UI pad-grid widget to this bank so
+                                // the white-bordered focused bank (not just the gold controller
+                                // indication) follows the scrolled 16-pad window.
+                                focusPadBankUiAsync(p, trackIdx, bankStart, 0,
+                                        System.currentTimeMillis() + PAD_UI_FOCUS_SETTLE_MS, () -> {
+                                    try {
+                                        int scrollPos = padBankScroll();
+                                        int bankEnd = Math.min(bankStart + PAD_BANK_SIZE - 1, CLIP_GRID_HEIGHT - 1);
+                                        StringBuilder sb = new StringBuilder();
+                                        sb.append("{\"ok\":true");
+                                        sb.append(",\"trackIndex\":").append(trackIdx);
+                                        sb.append(",\"trackName\":").append(Json.quote(trackName));
+                                        sb.append(",\"padScrollPosition\":").append(scrollPos);
+                                        sb.append(",\"bankStart\":").append(bankStart);
+                                        sb.append(",\"bankEnd\":").append(bankEnd);
+                                        sb.append(",\"padBankSize\":").append(PAD_BANK_SIZE);
+                                        sb.append(",\"settled\":").append(scrollPos == bankStart);
+                                        sb.append(uiFocusJson(lastUiPadFocus));
+                                        sb.append(uiPanelsJson(lastPanelState));
+                                        sb.append(",\"pads\":[");
+                                        boolean first = true;
+                                        for (int i = 0; i < kitPadBank.getSizeOfBank(); i++) {
+                                            Channel pad = (Channel) kitPadBank.getItemAt(i);
+                                            if (!pad.exists().get()) continue;
+                                            int key = visiblePadKey(i);
+                                            if (key < 0) continue;
+                                            Channel absPad = absolutePadChannel(key);
+                                            if (!first) sb.append(',');
+                                            first = false;
+                                            sb.append(padJson(absPad != null ? absPad : pad, key));
+                                        }
+                                        sb.append("]}");
+                                        p.complete(sb.toString());
+                                    } catch (Throwable t) {
+                                        p.fail(t);
+                                    }
+                                });
+                            } catch (Throwable t) {
+                                p.fail(t);
+                            }
+                        }, () -> p.complete(504, err("scroll_timeout",
+                                "timed out waiting for the Drum Machine pad bank to scroll to " + bankStart
+                                        + " (current " + padBankScroll() + ")")));
                     } catch (Throwable t) {
                         p.fail(t);
                     }
@@ -2876,10 +4181,11 @@ public final class DrumsMCPExtension extends ControllerExtension {
                         int resolvedKey = padKeyVal;
                         if (!hasPadKey) {
                             resolvedKey = -1;
-                            for (int i = 0; i < kitPadBank.getSizeOfBank(); i++) {
-                                Channel c = (Channel) kitPadBank.getItemAt(i);
+                            int allScroll = padAllBankScroll();
+                            for (int i = 0; i < kitPadAllBank.getSizeOfBank(); i++) {
+                                Channel c = (Channel) kitPadAllBank.getItemAt(i);
                                 if (c.exists().get() && padNameVal.equalsIgnoreCase(c.name().get())) {
-                                    resolvedKey = i;
+                                    resolvedKey = clampPadKey(allScroll + i);
                                     break;
                                 }
                             }
@@ -2888,14 +4194,14 @@ public final class DrumsMCPExtension extends ControllerExtension {
                                 return;
                             }
                         }
-                        Channel channel = (Channel) kitPadBank.getItemAt(resolvedKey);
+                        final int padKey = clampPadKey(resolvedKey);
+                        Channel channel = absolutePadChannel(padKey);
                         if (!(channel instanceof DrumPad)) {
-                            p.complete(409, err("pad_not_supported", "pad " + resolvedKey + " does not expose DrumPad insertionPoint"));
+                            p.complete(409, err("pad_not_supported", "pad " + padKey + " does not expose DrumPad insertionPoint"));
                             return;
                         }
-                        final int padKey = resolvedKey;
                         DrumPad pad = (DrumPad) channel;
-                        DeviceBank db = padKey < kitPadDeviceBanks.length ? kitPadDeviceBanks[padKey] : null;
+                        DeviceBank db = padDeviceBankForKey(padKey);
                         final boolean existedBefore;
                         try {
                             existedBefore = pad.exists().get();
@@ -3225,12 +4531,12 @@ public final class DrumsMCPExtension extends ControllerExtension {
             String trackName = safeTrackName((Track) trackBank.getItemAt(trackIdx));
             withDrumDevice(trackIdx, p, () -> {
                 try {
-                    Channel pad = (Channel) kitPadBank.getItemAt(padKey);
-                    if (!pad.exists().get()) {
+                    Channel pad = absolutePadChannel(padKey);
+                    if (pad == null || !pad.exists().get()) {
                         p.complete(404, err("pad_not_found", "no pad at key " + padKey));
                         return;
                     }
-                    DeviceBank db = padKey < kitPadDeviceBanks.length ? kitPadDeviceBanks[padKey] : null;
+                    DeviceBank db = padDeviceBankForKey(padKey);
                     if (db == null) {
                         p.complete(404, err("pad_not_supported", "pad " + padKey + " has no device bank"));
                         return;
@@ -3238,8 +4544,9 @@ public final class DrumsMCPExtension extends ControllerExtension {
                     // Read remote-control parameters of the pad's Sampler (device 0).
                     CursorRemoteControlsPage[] rcPages = new CursorRemoteControlsPage[db.getSizeOfBank()];
                     boolean pageChanged = false;
-                    if (padKey < kitPadRemoteControls.length && kitPadRemoteControls[padKey] != null) {
-                        CursorRemoteControlsPage[] padRcs = kitPadRemoteControls[padKey];
+                    CursorRemoteControlsPage[] padRcsForKey = padRemoteControlsForKey(padKey);
+                    if (padRcsForKey != null) {
+                        CursorRemoteControlsPage[] padRcs = padRcsForKey;
                         for (int d = 0; d < padRcs.length && d < rcPages.length; d++) {
                             rcPages[d] = padRcs[d];
                         }
@@ -3332,12 +4639,12 @@ public final class DrumsMCPExtension extends ControllerExtension {
             String trackName = safeTrackName((Track) trackBank.getItemAt(trackIdx));
             withDrumDevice(trackIdx, p, () -> {
                 try {
-                    Channel pad = (Channel) kitPadBank.getItemAt(padKey);
-                    if (!pad.exists().get()) {
+                    Channel pad = absolutePadChannel(padKey);
+                    if (pad == null || !pad.exists().get()) {
                         p.complete(404, err("pad_not_found", "no pad at key " + padKey));
                         return;
                     }
-                    DeviceBank db = padKey < kitPadDeviceBanks.length ? kitPadDeviceBanks[padKey] : null;
+                    DeviceBank db = padDeviceBankForKey(padKey);
                     if (db == null || deviceIndex >= db.getSizeOfBank()) {
                         p.complete(404, err("device_not_found", "no pad device at index " + deviceIndex));
                         return;
@@ -3348,14 +4655,14 @@ public final class DrumsMCPExtension extends ControllerExtension {
                         p.complete(404, err("device_not_found", "no pad device at index " + deviceIndex));
                         return;
                     }
-                    if (padKey >= kitPadRemoteControls.length || kitPadRemoteControls[padKey] == null
-                            || deviceIndex >= kitPadRemoteControls[padKey].length
-                            || kitPadRemoteControls[padKey][deviceIndex] == null) {
+                    CursorRemoteControlsPage[] padRcsForKey = padRemoteControlsForKey(padKey);
+                    if (padRcsForKey == null || deviceIndex >= padRcsForKey.length
+                            || padRcsForKey[deviceIndex] == null) {
                         p.complete(404, err("pad_device_not_supported",
                                 "no remote controls for pad " + padKey + " deviceIndex " + deviceIndex));
                         return;
                     }
-                    final CursorRemoteControlsPage rcp = kitPadRemoteControls[padKey][deviceIndex];
+                    final CursorRemoteControlsPage rcp = padRcsForKey[deviceIndex];
                     final int pageIndexReq = integer(req, "pageIndex", -1);
                     int pageCount = 1;
                     try {
@@ -3776,25 +5083,48 @@ public final class DrumsMCPExtension extends ControllerExtension {
                             .append(",\"preset\":").append(Json.quote(kitDevice.presetName().get()))
                             .append(",\"hasDrumPads\":").append(kitDevice.hasDrumPads().get())
                             .append(",\"position\":").append(kitDevice.position().get()).append('}');
-                    int padScrollPos = -1;
+                    // Visible 16-pad bank scroll: absolute MIDI key of the first visible pad.
+                    // Absolute keys always derive from scroll positions, never from a hardcoded
+                    // index (C1 = 36 is only the default scroll alignment, not item 0).
+                    int padScrollPos = padBankScroll();
                     int padChannelCount = -1;
                     try {
-                        padScrollPos = kitPadBank.channelScrollPosition().get();
                         padChannelCount = kitPadBank.channelCount().get();
                     } catch (Throwable ignored) {
                         // best effort
                     }
+                    int allScroll = padAllBankScroll();
+                    int padBankStart = padScrollPos >= 0 ? padScrollPos : 0;
+                    int padBankEnd = Math.min(padBankStart + PAD_BANK_SIZE - 1, CLIP_GRID_HEIGHT - 1);
                     sb.append(",\"padScrollPosition\":").append(padScrollPos);
+                    sb.append(",\"padBankStart\":").append(padBankStart);
+                    sb.append(",\"padBankEnd\":").append(padBankEnd);
+                    sb.append(",\"padBankSize\":").append(PAD_BANK_SIZE);
                     sb.append(",\"padChannelCount\":").append(padChannelCount);
+                    sb.append(",\"padAllBankScrollPosition\":").append(allScroll);
+                    // UI pad-grid widget readback (white-bordered focused bank), read-only.
+                    lastUiPadFocus = inspectPadBankUiSync(trackIdx);
+                    PadFocusReflection.FocusResult uiFocus = lastUiPadFocus;
+                    if (uiFocus != null && uiFocus.widgetFound) {
+                        // Report agreement with the visible controller bank, not just readability.
+                        uiFocus.focused = uiFocus.afterScroll == padScrollPos;
+                        if (!uiFocus.focused && (uiFocus.error == null || uiFocus.error.isEmpty())) {
+                            uiFocus.error = "ui_bank_differs_from_controller_scroll";
+                        }
+                    }
+                    sb.append(uiFocusJson(uiFocus));
                     sb.append(",\"pads\":[");
                     boolean firstPad = true;
-                    int bankSize = kitPadBank.getSizeOfBank();
-                    for (int i = 0; i < bankSize; i++) {
-                        Channel pad = (Channel) kitPadBank.getItemAt(i);
+                    // Enumerate every populated pad from the absolute 128-pad bank: item i maps
+                    // to absolute key (allScroll + i) regardless of where the visible bank is
+                    // scrolled on the Drum Machine.
+                    int allBankSize = kitPadAllBank.getSizeOfBank();
+                    for (int i = 0; i < allBankSize; i++) {
+                        Channel pad = (Channel) kitPadAllBank.getItemAt(i);
                         if (!pad.exists().get()) continue;
                         if (!firstPad) sb.append(',');
                         firstPad = false;
-                        sb.append(padJson(pad, i));
+                        sb.append(padJson(pad, clampPadKey(allScroll + i)));
                     }
                     sb.append(']');
                     sb.append(",\"remoteControls\":{\"pageName\":").append(Json.quote(currentRemotePageName()))
@@ -3816,6 +5146,541 @@ public final class DrumsMCPExtension extends ControllerExtension {
         respond(ex, r.status, r.body);
     }
 
+    private static String normalizePanelKey(String key) {
+        if (key == null) return null;
+        String k = key.trim();
+        if (k.isEmpty()) return null;
+        return switch (k) {
+            case "noteEditor" -> "detailEditor";
+            case "songPanel" -> "project";
+            case "devicePanel" -> "devices";
+            case "onscreenKeyboardPanel" -> "onscreenKeyboard";
+            case "arrangerTimeline" -> "arranger";
+            default -> {
+                if (PanelReflection.panelKeys().contains(k)) yield k;
+                yield null;
+            }
+        };
+    }
+
+    private static String normalizedLayoutName(String value) {
+        if (value == null) return "";
+        return value.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]", "");
+    }
+
+    private String currentPanelLayout() {
+        try {
+            if (panelLayoutValue != null) return panelLayoutValue.get();
+            return application.panelLayout().get();
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    private String currentDisplayProfile() {
+        try {
+            if (displayProfileValue != null) return displayProfileValue.get();
+            return application.displayProfile().get();
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    private static String panelVisibilityJson(PanelReflection.State state) {
+        StringBuilder sb = new StringBuilder("{");
+        if (state != null) {
+            boolean first = true;
+            for (Map.Entry<String, PanelReflection.PanelInfo> e : state.panels.entrySet()) {
+                if (!first) sb.append(',');
+                first = false;
+                sb.append(Json.quote(e.getKey())).append(':');
+                Boolean v = e.getValue().visible;
+                sb.append(v == null ? "null" : v);
+            }
+        }
+        sb.append('}');
+        return sb.toString();
+    }
+
+    private static String requestedPanelsJson(Map<String, Boolean> requested) {
+        StringBuilder sb = new StringBuilder("{");
+        boolean first = true;
+        for (Map.Entry<String, Boolean> e : requested.entrySet()) {
+            if (!first) sb.append(',');
+            first = false;
+            sb.append(Json.quote(e.getKey())).append(':').append(e.getValue());
+        }
+        sb.append('}');
+        return sb.toString();
+    }
+
+    // ------------------------------------------------------------------
+    // GET/POST /v1/panels (document-editor panel toggles + panel layout)
+    // ------------------------------------------------------------------
+
+    private void handlePanels(HttpExchange ex) throws Exception {
+        if (!requireMethod(ex, "GET", "POST")) return;
+        Map<String, Object> req = Params.requestMap(ex);
+        final boolean isGet = "GET".equalsIgnoreCase(ex.getRequestMethod());
+        final String layoutReq = str(req, "layout", "").trim();
+        String targetLayout = null;
+        if (!layoutReq.isEmpty()) {
+            switch (layoutReq.toLowerCase(Locale.ROOT)) {
+                case "arrange", "arranger" -> targetLayout = Application.PANEL_LAYOUT_ARRANGE;
+                case "mix", "mixer" -> targetLayout = Application.PANEL_LAYOUT_MIX;
+                case "edit", "editor" -> targetLayout = Application.PANEL_LAYOUT_EDIT;
+                default -> {
+                    respond(ex, 400, err("bad_request", "layout must be arrange, mix, or edit"));
+                    return;
+                }
+            }
+        }
+        final Map<String, Boolean> requested = new LinkedHashMap<>();
+        for (Map.Entry<String, Object> e : req.entrySet()) {
+            String key = normalizePanelKey(e.getKey());
+            if (key == null) continue;
+            Object v = e.getValue();
+            if (!(v instanceof Boolean b)) {
+                respond(ex, 400, err("bad_request", "panel '" + e.getKey() + "' must be a boolean"));
+                return;
+            }
+            requested.put(key, b);
+        }
+        if (!isGet && targetLayout == null && requested.isEmpty()) {
+            respond(ex, 400, err("bad_request", "layout or at least one panel boolean is required"));
+            return;
+        }
+        final String targetLayoutFinal = targetLayout;
+        Resp r = callOnBitwig(p -> {
+            try {
+                final String layoutBefore = currentPanelLayout();
+                final String displayProfile = currentDisplayProfile();
+                final PanelReflection.State before = inspectPanelsSync();
+                if (isGet) {
+                    completePanelsResponse(p, layoutBefore, layoutBefore, displayProfile,
+                            targetLayoutFinal, requested, before, before, new ArrayList<>());
+                    return;
+                }
+                Act applyPanelsAndRespond = () -> {
+                    final PanelReflection.State after = requested.isEmpty()
+                            ? before
+                            : applyPanelsSync(before, requested);
+                    List<String> warnings = new ArrayList<>();
+                    String layoutAfter = currentPanelLayout();
+                    if (targetLayoutFinal != null
+                            && !normalizedLayoutName(targetLayoutFinal)
+                                    .equals(normalizedLayoutName(layoutAfter))) {
+                        warnings.add("panel_layout_not_settled");
+                    }
+                    completePanelsResponse(p, layoutBefore, layoutAfter, displayProfile,
+                            targetLayoutFinal, requested, before, after, warnings);
+                };
+                if (targetLayoutFinal != null) {
+                    try {
+                        application.setPanelLayout(targetLayoutFinal);
+                    } catch (Throwable t) {
+                        p.fail(t);
+                        return;
+                    }
+                    long deadline = System.currentTimeMillis() + 1800L;
+                    poll(p, deadline,
+                            () -> normalizedLayoutName(targetLayoutFinal)
+                                    .equals(normalizedLayoutName(currentPanelLayout())),
+                            35L,
+                            applyPanelsAndRespond,
+                            applyPanelsAndRespond);
+                } else {
+                    applyPanelsAndRespond.run();
+                }
+            } catch (Throwable t) {
+                p.fail(t);
+            }
+        }, 12000L);
+        respond(ex, r.status, r.body);
+    }
+
+    private void completePanelsResponse(Pending p, String layoutBefore, String layoutAfter,
+                                        String displayProfile, String targetLayout,
+                                        Map<String, Boolean> requested,
+                                        PanelReflection.State before, PanelReflection.State after,
+                                        List<String> warnings) {
+        boolean layoutOk = targetLayout == null
+                || normalizedLayoutName(targetLayout).equals(normalizedLayoutName(layoutAfter));
+        boolean panelsOk = true;
+        List<String> allWarnings = new ArrayList<>(warnings);
+        for (Map.Entry<String, Boolean> e : requested.entrySet()) {
+            PanelReflection.PanelInfo info = after.panels.get(e.getKey());
+            boolean ok = info != null && info.known && info.visible != null
+                    && e.getValue().equals(info.visible);
+            if (!ok) {
+                panelsOk = false;
+                allWarnings.add("panel_not_settled:" + e.getKey());
+            }
+        }
+        if (!layoutOk && !allWarnings.contains("panel_layout_not_settled")) {
+            allWarnings.add("panel_layout_not_settled");
+        }
+        StringBuilder wj = new StringBuilder("[");
+        for (int i = 0; i < allWarnings.size(); i++) {
+            if (i > 0) wj.append(',');
+            wj.append(Json.quote(allWarnings.get(i)));
+        }
+        wj.append(']');
+        boolean verified = layoutOk && panelsOk
+                && (after.error == null || after.error.isEmpty());
+        p.complete("{\"ok\":true"
+                + ",\"panelLayoutBefore\":" + Json.quote(layoutBefore)
+                + ",\"panelLayoutAfter\":" + Json.quote(layoutAfter)
+                + ",\"displayProfile\":" + Json.quote(displayProfile)
+                + ",\"requestedLayout\":" + (targetLayout == null ? "null" : Json.quote(targetLayout))
+                + ",\"requestedPanels\":" + requestedPanelsJson(requested)
+                + ",\"uiPanelsWidgetFound\":" + after.widgetFound
+                + ",\"uiPanelsError\":" + Json.quote(after.error == null ? "" : after.error)
+                + ",\"panelsBefore\":" + panelVisibilityJson(before)
+                + ",\"panels\":" + panelsJson(after)
+                + ",\"verified\":" + verified
+                + ",\"warnings\":" + wj + "}");
+    }
+
+    // ------------------------------------------------------------------
+    // POST /v1/kit/focus (bring the played pad bank into the Bitwig window)
+    // ------------------------------------------------------------------
+
+    private void handleKitFocus(HttpExchange ex) throws Exception {
+        if (!requireMethod(ex, "POST")) return;
+        Map<String, Object> req = Params.requestMap(ex);
+        final boolean hasPadKey = has(req, "padKey");
+        final int padKeyVal = hasPadKey ? integer(req, "padKey", -1) : -1;
+        if (hasPadKey && (padKeyVal < 0 || padKeyVal >= CLIP_GRID_HEIGHT)) {
+            respond(ex, 400, err("bad_request", "padKey must be 0.." + (CLIP_GRID_HEIGHT - 1)));
+            return;
+        }
+        Resp r = callOnBitwig(p -> {
+            try {
+                final int trackIdx = resolveTrackIndex(req);
+                if (trackIdx < 0) {
+                    p.complete(404, err("track_not_found", "trackName or trackIndex not found"));
+                    return;
+                }
+                final Track target = (Track) trackBank.getItemAt(trackIdx);
+                final String trackName = safeTrackName(target);
+                withDrumDevice(trackIdx, p, () -> {
+                    try {
+                        // Resolve the pad to show: explicit padKey, else the first populated
+                        // pad in the currently visible bank, else the first populated pad.
+                        int padKey = hasPadKey ? clampPadKey(padKeyVal) : -1;
+                        if (padKey < 0) {
+                            int scroll = Math.max(0, padBankScroll());
+                            int allScroll = padAllBankScroll();
+                            int firstAny = -1;
+                            for (int i = 0; i < kitPadAllBank.getSizeOfBank(); i++) {
+                                Channel c = (Channel) kitPadAllBank.getItemAt(i);
+                                if (!c.exists().get()) continue;
+                                int key = clampPadKey(allScroll + i);
+                                if (firstAny < 0) firstAny = key;
+                                if (key >= scroll && key < scroll + PAD_BANK_SIZE) {
+                                    padKey = key;
+                                    break;
+                                }
+                            }
+                            if (padKey < 0) padKey = firstAny >= 0 ? firstAny : PAD_C1_KEY;
+                        }
+                        final int targetPadKey = padKey;
+                        // Select the track and the Drum Machine device in the editor so the
+                        // device panel / pad grid is visible in the Bitwig window.
+                        boolean trackSelected = false;
+                        try {
+                            target.selectInEditor();
+                            trackSelected = true;
+                        } catch (Throwable ignored) {
+                            // best effort
+                        }
+                        boolean deviceSelected = false;
+                        try {
+                            kitDevice.selectInEditor();
+                            deviceSelected = true;
+                        } catch (Throwable ignored) {
+                            // best effort
+                        }
+                        lastPanelState = ensureDevicePanelVisibleSync();
+                        final boolean trackSelectedFinal = trackSelected;
+                        final boolean deviceSelectedFinal = deviceSelected;
+                        // Scroll the visible 16-pad bank to the pad, focus the UI pad-grid
+                        // widget bank, then select the pad in the editor so the Drum Machine
+                        // UI shows the bank and loaded pad.
+                        scrollToPadBankForKey(p, trackIdx, targetPadKey, () -> {
+                            try {
+                                Channel absPad = absolutePadChannel(targetPadKey);
+                                boolean padSelected = false;
+                                if (absPad != null && absPad.exists().get()) {
+                                    try {
+                                        absPad.selectInEditor();
+                                        padSelected = true;
+                                    } catch (Throwable ignored) {
+                                        // best effort
+                                    }
+                                }
+                                int bankStart = padBankStartForKey(targetPadKey);
+                                // Re-assert the UI bank after pad selection and read it back.
+                                lastUiPadFocus = focusPadBankUiSync(trackIdx, bankStart);
+                                PadFocusReflection.FocusResult uiFocus = lastUiPadFocus;
+                                int scrollPos = padBankScroll();
+                                p.complete("{\"ok\":true"
+                                        + ",\"trackIndex\":" + trackIdx
+                                        + ",\"trackName\":" + Json.quote(trackName)
+                                        + ",\"padKey\":" + targetPadKey
+                                        + ",\"bankStart\":" + bankStart
+                                        + ",\"bankEnd\":" + Math.min(bankStart + PAD_BANK_SIZE - 1, CLIP_GRID_HEIGHT - 1)
+                                        + ",\"padScrollPosition\":" + scrollPos
+                                        + ",\"trackSelectedInEditor\":" + trackSelectedFinal
+                                        + ",\"deviceSelectedInEditor\":" + deviceSelectedFinal
+                                        + ",\"padSelectedInEditor\":" + padSelected
+                                        + uiFocusJson(uiFocus)
+                                        + uiPanelsJson(lastPanelState)
+                                        + ",\"verified\":" + (scrollPos == bankStart) + "}");
+                            } catch (Throwable t) {
+                                p.fail(t);
+                            }
+                        }, () -> p.complete(504, err("scroll_timeout",
+                                "timed out waiting for the Drum Machine pad bank to scroll to "
+                                        + padBankStartForKey(targetPadKey) + " (current " + padBankScroll() + ")")));
+                    } catch (Throwable t) {
+                        p.fail(t);
+                    }
+                });
+            } catch (Throwable t) {
+                p.fail(t);
+            }
+        }, 15000L);
+        respond(ex, r.status, r.body);
+    }
+
+    // ------------------------------------------------------------------
+    // GET / POST /v1/view/context (switch Clip Launcher vs Arranger view)
+    // ------------------------------------------------------------------
+
+    private String currentViewContext() {
+        boolean clip = readClipLauncherVisible();
+        boolean timeline = readTimelineVisible();
+        if (clip && timeline) return "both";
+        if (clip) return "clip_launcher";
+        if (timeline) return "arranger";
+        return "none";
+    }
+
+    private void handleViewContext(HttpExchange ex) throws Exception {
+        String method = ex.getRequestMethod();
+        if ("GET".equalsIgnoreCase(method)) {
+            Map<String, Object> req = Params.requestMap(ex);
+            Resp r = callOnBitwig(p -> {
+                StringBuilder sb = new StringBuilder();
+                sb.append("{\"ok\":true");
+                sb.append(",\"context\":").append(Json.quote(currentViewContext()));
+                sb.append(viewVisibilityJson());
+                sb.append(",\"panelLayout\":").append(Json.quote(currentPanelLayout()));
+                sb.append(",\"displayProfile\":").append(Json.quote(currentDisplayProfile()));
+                sb.append(",\"verified\":true");
+                sb.append('}');
+                p.complete(sb.toString());
+            }, 8000L);
+            respond(ex, r.status, r.body);
+            return;
+        }
+        if (!"POST".equalsIgnoreCase(method)) {
+            respond(ex, 405, err("method_not_allowed", "method " + method + " not allowed"));
+            return;
+        }
+        Map<String, Object> req = Params.requestMap(ex);
+        final String modeRaw = str(req, "context", str(req, "mode", "")).trim().toLowerCase(Locale.ROOT);
+        final boolean hasClipFlag = has(req, "clipLauncherVisible") || has(req, "clipLauncher");
+        final boolean hasTimelineFlag = has(req, "timelineVisible") || has(req, "timeline") || has(req, "arranger");
+        Boolean clipReq = null;
+        if (hasClipFlag) {
+            clipReq = has(req, "clipLauncherVisible")
+                    ? bool(req, "clipLauncherVisible", false)
+                    : bool(req, "clipLauncher", false);
+        }
+        Boolean timelineReq = null;
+        if (hasTimelineFlag) {
+            timelineReq = has(req, "timelineVisible")
+                    ? bool(req, "timelineVisible", false)
+                    : (has(req, "timeline") ? bool(req, "timeline", false) : bool(req, "arranger", false));
+        }
+        boolean modeClip = modeRaw.equals("clip_launcher") || modeRaw.equals("clip")
+                || modeRaw.equals("launcher") || modeRaw.equals("clips") || modeRaw.equals("clip_launcher_view");
+        boolean modeArr = modeRaw.equals("arranger") || modeRaw.equals("arrange") || modeRaw.equals("timeline");
+        boolean modeBoth = modeRaw.equals("both") || modeRaw.equals("split");
+        if (!modeRaw.isEmpty() && !modeClip && !modeArr && !modeBoth) {
+            respond(ex, 400, err("bad_request", "context must be clip_launcher, arranger, or both"));
+            return;
+        }
+        if (modeClip) {
+            if (clipReq == null) clipReq = Boolean.TRUE;
+            if (timelineReq == null) timelineReq = Boolean.FALSE;
+        } else if (modeArr) {
+            if (timelineReq == null) timelineReq = Boolean.TRUE;
+            if (clipReq == null) clipReq = Boolean.FALSE;
+        } else if (modeBoth) {
+            if (clipReq == null) clipReq = Boolean.TRUE;
+            if (timelineReq == null) timelineReq = Boolean.TRUE;
+        }
+        final String layoutRaw = str(req, "layout", "").trim().toLowerCase(Locale.ROOT);
+        String layoutTarget = "";
+        if (layoutRaw.equals("arrange")) layoutTarget = Application.PANEL_LAYOUT_ARRANGE;
+        else if (layoutRaw.equals("mix")) layoutTarget = Application.PANEL_LAYOUT_MIX;
+        else if (layoutRaw.equals("edit")) layoutTarget = Application.PANEL_LAYOUT_EDIT;
+        else if (!layoutRaw.isEmpty()) {
+            respond(ex, 400, err("bad_request", "layout must be arrange, mix, or edit"));
+            return;
+        }
+        final boolean hasSlot = has(req, "slot");
+        final int slotVal = hasSlot ? integer(req, "slot", -1) : -1;
+        if (hasSlot && slotVal < 0) {
+            respond(ex, 400, err("bad_request", "slot must be >= 0"));
+            return;
+        }
+        final boolean hasTrackRef = has(req, "trackName") || has(req, "trackIndex") || has(req, "track");
+        if (hasSlot && !hasTrackRef) {
+            respond(ex, 400, err("bad_request", "trackName or trackIndex is required with slot"));
+            return;
+        }
+        if (!modeClip && !modeArr && !modeBoth && !hasClipFlag && !hasTimelineFlag
+                && layoutTarget.isEmpty() && !hasTrackRef && !hasSlot) {
+            respond(ex, 400, err("bad_request", "context, a visibility flag, layout, or track/slot focus is required"));
+            return;
+        }
+        final Boolean clipTarget = clipReq;
+        final Boolean timelineTarget = timelineReq;
+        final String layoutTargetFinal = layoutTarget;
+        Resp r = callOnBitwig(p -> {
+            try {
+                final boolean clipBefore = readClipLauncherVisible();
+                final boolean timelineBefore = readTimelineVisible();
+                final String layoutBefore = currentPanelLayout();
+                int trackIdxOut = -1;
+                String trackNameOut = "";
+                boolean trackSelectedEditor = false;
+                boolean trackSelectedMixer = false;
+                boolean slotSelected = false;
+                boolean slotShownInEditor = false;
+                if (!layoutTargetFinal.isEmpty()) {
+                    try {
+                        application.setPanelLayout(layoutTargetFinal);
+                    } catch (Throwable ignored) {
+                        // verified below
+                    }
+                }
+                if (clipTarget != null) {
+                    try {
+                        arranger.isClipLauncherVisible().set(clipTarget);
+                    } catch (Throwable ignored) {
+                        // verified below
+                    }
+                }
+                if (timelineTarget != null) {
+                    try {
+                        arranger.isTimelineVisible().set(timelineTarget);
+                    } catch (Throwable ignored) {
+                        // verified below
+                    }
+                }
+                if (hasTrackRef) {
+                    int trackIdx = resolveTrackIndex(req);
+                    if (trackIdx < 0) {
+                        p.complete(404, err("track_not_found", "trackName or trackIndex not found"));
+                        return;
+                    }
+                    Track target = (Track) trackBank.getItemAt(trackIdx);
+                    trackIdxOut = trackIdx;
+                    trackNameOut = safeTrackName(target);
+                    try {
+                        target.selectInEditor();
+                        trackSelectedEditor = true;
+                    } catch (Throwable ignored) {
+                        // best effort
+                    }
+                    try {
+                        target.selectInMixer();
+                        trackSelectedMixer = true;
+                    } catch (Throwable ignored) {
+                        // best effort
+                    }
+                    if (hasSlot) {
+                        ClipLauncherSlotBank slots = target.clipLauncherSlotBank();
+                        if (slotVal >= slots.getSizeOfBank()) {
+                            p.complete(400, err("invalid_slot", "slot must be 0.." + (slots.getSizeOfBank() - 1)));
+                            return;
+                        }
+                        try {
+                            slots.select(slotVal);
+                            slotSelected = true;
+                        } catch (Throwable ignored) {
+                            // best effort
+                        }
+                        try {
+                            slots.showInEditor(slotVal);
+                            slotShownInEditor = true;
+                        } catch (Throwable ignored) {
+                            // best effort
+                        }
+                    }
+                }
+                final int trackIdxFinal = trackIdxOut;
+                final String trackNameFinal = trackNameOut;
+                final boolean trackSelEditorFinal = trackSelectedEditor;
+                final boolean trackSelMixerFinal = trackSelectedMixer;
+                final boolean slotSelectedFinal = slotSelected;
+                final boolean slotShownFinal = slotShownInEditor;
+                later(p, 120L, () -> {
+                    try {
+                        boolean clipAfter = readClipLauncherVisible();
+                        boolean timelineAfter = readTimelineVisible();
+                        String layoutAfter = currentPanelLayout();
+                        boolean verified = true;
+                        if (clipTarget != null) verified = verified && (clipAfter == clipTarget);
+                        if (timelineTarget != null) verified = verified && (timelineAfter == timelineTarget);
+                        if (!layoutTargetFinal.isEmpty()) {
+                            verified = verified && layoutAfter.equalsIgnoreCase(layoutTargetFinal);
+                        }
+                        StringBuilder sb = new StringBuilder();
+                        sb.append("{\"ok\":true");
+                        sb.append(",\"context\":").append(Json.quote(currentViewContext()));
+                        sb.append(",\"clipLauncherVisibleBefore\":").append(clipBefore);
+                        sb.append(",\"timelineVisibleBefore\":").append(timelineBefore);
+                        sb.append(",\"clipLauncherVisible\":").append(clipAfter);
+                        sb.append(",\"timelineVisible\":").append(timelineAfter);
+                        sb.append(",\"panelLayoutBefore\":").append(Json.quote(layoutBefore));
+                        sb.append(",\"panelLayoutAfter\":").append(Json.quote(layoutAfter));
+                        sb.append(",\"displayProfile\":").append(Json.quote(currentDisplayProfile()));
+                        sb.append(",\"requestedClipLauncherVisible\":")
+                                .append(clipTarget == null ? "null" : clipTarget.toString());
+                        sb.append(",\"requestedTimelineVisible\":")
+                                .append(timelineTarget == null ? "null" : timelineTarget.toString());
+                        sb.append(",\"trackSelectedInEditor\":").append(trackSelEditorFinal);
+                        sb.append(",\"trackSelectedInMixer\":").append(trackSelMixerFinal);
+                        sb.append(",\"slotSelected\":").append(slotSelectedFinal);
+                        sb.append(",\"slotShownInEditor\":").append(slotShownFinal);
+                        if (trackIdxFinal >= 0) {
+                            sb.append(",\"track\":{\"index\":").append(trackIdxFinal)
+                                    .append(",\"name\":").append(Json.quote(trackNameFinal)).append('}');
+                        }
+                        if (hasSlot) {
+                            sb.append(",\"slot\":").append(slotVal);
+                        }
+                        sb.append(",\"verified\":").append(verified);
+                        sb.append('}');
+                        p.complete(sb.toString());
+                    } catch (Throwable t) {
+                        p.fail(t);
+                    }
+                });
+            } catch (Throwable t) {
+                p.fail(t);
+            }
+        }, 15000L);
+        respond(ex, r.status, r.body);
+    }
+
     // ------------------------------------------------------------------
     // POST /v1/params
     // ------------------------------------------------------------------
@@ -3833,8 +5698,10 @@ public final class DrumsMCPExtension extends ControllerExtension {
         sb.append(",\"trackIndex\":").append(trackIdx);
         sb.append(",\"trackName\":").append(Json.quote(trackName));
         if (includePad && res.padKey >= 0) {
-            Channel pad = (Channel) kitPadBank.getItemAt(res.padKey);
-            sb.append(",\"pad\":").append(padJson(pad, res.padKey));
+            Channel pad = absolutePadChannel(res.padKey);
+            if (pad != null) {
+                sb.append(",\"pad\":").append(padJson(pad, res.padKey));
+            }
         }
         if (res.clearedMutes || res.clearedSolos) {
             sb.append(",\"cleared\":{\"mutes\":").append(res.clearedMutes)
@@ -3914,12 +5781,12 @@ public final class DrumsMCPExtension extends ControllerExtension {
                 try {
                     ParamsResult res = new ParamsResult();
                     if (padTouched) {
-                        if (padKey < 0 || padKey >= kitPadBank.getSizeOfBank()) {
+                        if (padKey < 0 || padKey >= CLIP_GRID_HEIGHT) {
                             p.complete(404, err("pad_not_found", "pad key out of range: " + padKey));
                             return;
                         }
-                        Channel pad = (Channel) kitPadBank.getItemAt(padKey);
-                        if (!pad.exists().get()) {
+                        Channel pad = absolutePadChannel(padKey);
+                        if (pad == null || !pad.exists().get()) {
                             p.complete(404, err("pad_not_found", "no pad at key " + padKey));
                             return;
                         }
@@ -3931,11 +5798,11 @@ public final class DrumsMCPExtension extends ControllerExtension {
                         res.padKey = padKey;
                     }
                     if (hasClearPadMutes) {
-                        kitPadBank.clearMutedPads();
+                        kitPadAllBank.clearMutedPads();
                         res.clearedMutes = true;
                     }
                     if (hasClearPadSolos) {
-                        kitPadBank.clearSoloedPads();
+                        kitPadAllBank.clearSoloedPads();
                         res.clearedSolos = true;
                     }
                     if (remoteTouched) {
@@ -4017,6 +5884,7 @@ public final class DrumsMCPExtension extends ControllerExtension {
         }
         final int indexVal = hasIndex ? integer(req, "sceneIndex", -1) : -1;
         final String nameVal = hasName ? nameRaw.trim() : "";
+        final boolean focusLauncher = bool(req, "focusLauncher", true);
         Resp r = callOnBitwig(p -> {
             int resolvedIndex = -1;
             String resolvedName = "";
@@ -4067,12 +5935,62 @@ public final class DrumsMCPExtension extends ControllerExtension {
             final int idx = resolvedIndex;
             final String sceneName = resolvedName;
             sceneBank.launchScene(idx);
+            // Pick a representative occupied clip in the launched scene to focus in the
+            // Clip Launcher / detail editor (prefer a slot that is actually playing).
+            Track foundTrack = null;
+            ClipLauncherSlotBank foundSlots = null;
+            int foundTrackIdx = -1;
+            int foundSlot = -1;
+            if (focusLauncher) {
+                for (int t = 0; t < trackBank.getSizeOfBank(); t++) {
+                    Track tr = (Track) trackBank.getItemAt(t);
+                    if (!tr.exists().get()) continue;
+                    ClipLauncherSlotBank sl = tr.clipLauncherSlotBank();
+                    if (idx < 0 || idx >= sl.getSizeOfBank()) continue;
+                    ClipLauncherSlot sc = (ClipLauncherSlot) sl.getItemAt(idx);
+                    if (!sc.hasContent().get()) continue;
+                    foundTrack = tr;
+                    foundSlots = sl;
+                    foundTrackIdx = t;
+                    foundSlot = idx;
+                    if (sc.isPlaying().get()) break;
+                }
+            }
+            final Track sceneFocusTrack = foundTrack;
+            final ClipLauncherSlotBank sceneFocusSlots = foundSlots;
+            final int sceneFocusTrackIdx = foundTrackIdx;
+            final int sceneFocusSlot = foundSlot;
+            final ClipFocusState sceneFocus = focusLauncher
+                    ? focusClipLauncherUi(sceneFocusTrack, sceneFocusSlots, sceneFocusSlot, true)
+                    : null;
             later(p, 200L, () -> {
+                ClipFocusState focus = sceneFocus;
+                refreshClipFocusState(sceneFocusSlots, sceneFocusSlot, focus);
                 StringBuilder sb = new StringBuilder();
                 sb.append("{\"ok\":true");
                 sb.append(",\"sceneIndex\":").append(idx);
                 sb.append(",\"sceneName\":").append(Json.quote(sceneName));
                 sb.append(",\"launched\":true");
+                if (focus != null) {
+                    sb.append(clipFocusJson(focus));
+                    sb.append(",\"focusedSlot\":").append(sceneFocusSlot);
+                    if (sceneFocusTrack != null) {
+                        sb.append(",\"focusedTrack\":{\"index\":").append(sceneFocusTrackIdx)
+                                .append(",\"name\":").append(Json.quote(safeTrackName(sceneFocusTrack)))
+                                .append(',');
+                        boolean playing = false;
+                        try {
+                            ClipLauncherSlot fs = (ClipLauncherSlot) sceneFocusSlots.getItemAt(sceneFocusSlot);
+                            playing = fs.isPlaying().get();
+                        } catch (Throwable ignored) {
+                            // best effort
+                        }
+                        sb.append("\"slotPlaying\":").append(playing).append('}');
+                    }
+                } else {
+                    sb.append(",\"focusLauncher\":false");
+                    sb.append(viewVisibilityJson());
+                }
                 sb.append(",\"transport\":").append(transportStateJson());
                 sb.append('}');
                 p.complete(sb.toString());
@@ -4968,6 +6886,7 @@ public final class DrumsMCPExtension extends ControllerExtension {
             return;
         }
         final boolean overwrite = bool(req, "overwrite", false);
+        final boolean focusLauncher = bool(req, "focusLauncher", true);
         final String mode = str(req, "mode", "replace").toLowerCase();
         final String clipName = str(req, "name", "");
         if (!mode.equals("replace") && !mode.equals("merge")) {
@@ -5063,8 +6982,14 @@ public final class DrumsMCPExtension extends ControllerExtension {
                                         }
                                         if (s.muted) ns.setIsMuted(true);
                                     }
-                                    later(p, 120L, () -> {
+                                    Track focusTarget = (Track) trackBank.getItemAt(trackIdx);
+                                    ClipLauncherSlotBank focusSlots = focusTarget.clipLauncherSlotBank();
+                                    ClipFocusState focus = focusLauncher
+                                            ? focusClipLauncherUi(focusTarget, focusSlots, slotIndex, true)
+                                            : null;
+                                    later(p, 180L, () -> {
                                         try {
+                                            refreshClipFocusState(focusSlots, slotIndex, focus);
                                             StringBuilder sb = new StringBuilder();
                                             sb.append("{\"ok\":true");
                                             sb.append(",\"trackIndex\":").append(trackIdx);
@@ -5076,6 +7001,12 @@ public final class DrumsMCPExtension extends ControllerExtension {
                                             sb.append(",\"notesWritten\":").append(specs.size());
                                             sb.append(",\"writeVerified\":true");
                                             sb.append(",\"clip\":").append(clipMetaJson(slot));
+                                            if (focus != null) {
+                                                sb.append(clipFocusJson(focus));
+                                            } else {
+                                                sb.append(",\"focusLauncher\":false");
+                                                sb.append(viewVisibilityJson());
+                                            }
                                             sb.append('}');
                                             p.complete(sb.toString());
                                         } catch (Throwable t) {
@@ -5098,7 +7029,8 @@ public final class DrumsMCPExtension extends ControllerExtension {
     // ------------------------------------------------------------------
 
     private String importResponse(int trackIdx, String trackName, int slotIndex, ClipLauncherSlot slot,
-                                  boolean existedBefore, boolean settled) {
+                                  boolean existedBefore, boolean settled, boolean focusLauncher,
+                                  ClipFocusState focus) {
         StringBuilder sb = new StringBuilder();
         sb.append("{\"ok\":true");
         sb.append(",\"trackIndex\":").append(trackIdx);
@@ -5110,6 +7042,12 @@ public final class DrumsMCPExtension extends ControllerExtension {
         sb.append(",\"loopLength\":").append(fmt(cursorClip.getLoopLength().get()));
         sb.append(",\"playStop\":").append(fmt(cursorClip.getPlayStop().get()));
         sb.append(",\"settled\":").append(settled);
+        if (focusLauncher) {
+            sb.append(clipFocusJson(focus));
+        } else {
+            sb.append(",\"focusLauncher\":false");
+            sb.append(viewVisibilityJson());
+        }
         sb.append('}');
         return sb.toString();
     }
@@ -5140,6 +7078,7 @@ public final class DrumsMCPExtension extends ControllerExtension {
         }
         final String absPath = file.getAbsolutePath();
         final boolean overwrite = bool(req, "overwrite", false);
+        final boolean focusLauncher = bool(req, "focusLauncher", true);
 
         Resp r = callOnBitwig(p -> {
             try {
@@ -5167,8 +7106,16 @@ public final class DrumsMCPExtension extends ControllerExtension {
                     poll(p, deadline,
                             () -> slot.hasContent().get(),
                             50L,
-                            () -> selectAndFocus(target, slot, trackName, p, () -> later(p, 150L,
-                                    () -> p.complete(importResponse(trackIdx, trackName, slotIndex, slot, false, true)))),
+                            () -> selectAndFocus(target, slot, trackName, p, () -> {
+                                ClipFocusState focus = focusLauncher
+                                        ? focusClipLauncherUi(target, slots, slotIndex, true)
+                                        : null;
+                                later(p, 180L, () -> {
+                                    refreshClipFocusState(slots, slotIndex, focus);
+                                    p.complete(importResponse(trackIdx, trackName, slotIndex, slot,
+                                            false, true, focusLauncher, focus));
+                                });
+                            }),
                             () -> p.complete(504, err("timeout", "timed out waiting for imported clip content")));
                 } else {
                     // Replace: focus current clip, capture metadata, insert, poll for observable change.
@@ -5189,7 +7136,16 @@ public final class DrumsMCPExtension extends ControllerExtension {
                                                 || Math.abs(s - preStop) > 1e-6;
                                     },
                                     60L,
-                                    () -> later(p, 150L, () -> p.complete(importResponse(trackIdx, trackName, slotIndex, slot, true, true))),
+                                    () -> {
+                                        ClipFocusState focus = focusLauncher
+                                                ? focusClipLauncherUi(target, slots, slotIndex, true)
+                                                : null;
+                                        later(p, 180L, () -> {
+                                            refreshClipFocusState(slots, slotIndex, focus);
+                                            p.complete(importResponse(trackIdx, trackName, slotIndex, slot,
+                                                    true, true, focusLauncher, focus));
+                                        });
+                                    },
                                     () -> p.complete(504, err("timeout", "timed out waiting for clip replacement to settle")));
                         } catch (Throwable t) {
                             p.fail(t);
@@ -5459,6 +7415,7 @@ public final class DrumsMCPExtension extends ControllerExtension {
         final boolean isArrangerRecord = act.equals("arrangerrecord") || act.equals("setarrangerrecord");
         final boolean isReturnToArrangement = act.equals("returntoarrangement");
         final boolean isLaunchClip = act.equals("launchclip");
+        final boolean focusLauncher = bool(req, "focusLauncher", true);
         final boolean isSetLoop = act.equals("setloop");
         final boolean hasLoopStart = has(req, "startBeats") || has(req, "loopStart");
         final boolean hasLoopLength = has(req, "lengthBeats") || has(req, "loopLength");
@@ -5504,6 +7461,8 @@ public final class DrumsMCPExtension extends ControllerExtension {
                 int resolvedTrack = -1;
                 String resolvedTrackName = "";
                 ClipLauncherSlot launchSlot = null;
+                ClipLauncherSlotBank launchSlots = null;
+                Track launchTrack = null;
                 if (isLaunchClip || (isReturnToArrangement && hasTrackRef)) {
                     resolvedTrack = resolveTrackIndex(req);
                     if (resolvedTrack < 0) {
@@ -5519,6 +7478,8 @@ public final class DrumsMCPExtension extends ControllerExtension {
                             return;
                         }
                         launchSlot = (ClipLauncherSlot) slots.getItemAt(slotParam);
+                        launchSlots = slots;
+                        launchTrack = target;
                         if (!launchSlot.hasContent().get()) {
                             p.complete(404, err("no_clip", "slot " + slotParam + " has no clip on '" + resolvedTrackName + "'"));
                             return;
@@ -5559,47 +7520,89 @@ public final class DrumsMCPExtension extends ControllerExtension {
                 final int rt = resolvedTrack;
                 final String rtName = resolvedTrackName;
                 final ClipLauncherSlot ls = launchSlot;
-                later(p, 180L, () -> {
-                    try {
-                        StringBuilder sb = new StringBuilder();
-                        sb.append("{\"ok\":true,\"action\":").append(Json.quote(action));
-                        if (isLaunchClip && ls != null) {
-                            sb.append(",\"launched\":{\"trackIndex\":").append(rt)
-                                    .append(",\"trackName\":").append(Json.quote(rtName))
-                                    .append(",\"slot\":").append(slotParam)
-                                    .append(",\"hasContent\":").append(ls.hasContent().get())
-                                    .append(",\"playing\":").append(ls.isPlaying().get())
-                                    .append(",\"queued\":").append(ls.isPlaybackQueued().get())
-                                    .append('}');
-                        }
-                        if (isReturnToArrangement && rt >= 0) {
-                            sb.append(",\"track\":{\"index\":").append(rt)
-                                    .append(",\"name\":").append(Json.quote(rtName)).append('}');
-                        }
-                        if (isSetPosition) {
-                            sb.append(",\"requestedPositionBeats\":").append(fmt(positionBeats));
-                        }
-                        if (isArrangerRecord) {
-                            sb.append(",\"requestedArrangerRecord\":").append(enabled);
-                        }
-                        if (isSetLoop) {
-                            sb.append(",\"requestedLoop\":{\"enabled\":")
-                                    .append(hasEnabled ? String.valueOf(enabled) : "null")
-                                    .append(",\"startBeats\":").append(hasLoopStart ? fmt(loopStartBeats) : "null")
-                                    .append(",\"lengthBeats\":").append(hasLoopLength ? fmt(loopLengthBeats) : "null")
-                                    .append('}');
-                        }
-                        sb.append(",\"transport\":").append(transportStateJson());
-                        sb.append('}');
-                        p.complete(sb.toString());
-                    } catch (Throwable t) {
-                        p.fail(t);
+                final ClipLauncherSlotBank lsBank = launchSlots;
+                final Track lt = launchTrack;
+                final ClipFocusState launchFocus = (isLaunchClip && focusLauncher && lt != null && lsBank != null)
+                        ? focusClipLauncherUi(lt, lsBank, slotParam, true)
+                        : null;
+                final Act respond = () -> {
+                    if (launchFocus != null) {
+                        refreshClipFocusState(lsBank, slotParam, launchFocus);
                     }
-                });
+                    StringBuilder sb = new StringBuilder();
+                    sb.append("{\"ok\":true,\"action\":").append(Json.quote(action));
+                    if (isLaunchClip && ls != null) {
+                        boolean launchedPlaying = ls.isPlaying().get();
+                        boolean launchedQueued = ls.isPlaybackQueued().get();
+                        boolean launchedSelected = false;
+                        try {
+                            launchedSelected = ls.isSelected().get();
+                        } catch (Throwable ignored) {
+                            // best effort
+                        }
+                        sb.append(",\"launched\":{\"trackIndex\":").append(rt)
+                                .append(",\"trackName\":").append(Json.quote(rtName))
+                                .append(",\"slot\":").append(slotParam)
+                                .append(",\"hasContent\":").append(ls.hasContent().get())
+                                .append(",\"playing\":").append(launchedPlaying)
+                                .append(",\"queued\":").append(launchedQueued)
+                                .append(",\"selected\":").append(launchedSelected)
+                                .append('}');
+                        sb.append(",\"isPlaying\":").append(launchedPlaying);
+                        sb.append(",\"isPlaybackQueued\":").append(launchedQueued);
+                        sb.append(",\"playbackRoute\":").append(Json.quote(
+                                launchedPlaying ? "clip_launcher"
+                                        : (launchedQueued ? "clip_launcher_queued" : "not_playing")));
+                        if (launchFocus != null) {
+                            sb.append(clipFocusJson(launchFocus));
+                        } else {
+                            sb.append(",\"focusLauncher\":false");
+                            sb.append(viewVisibilityJson());
+                        }
+                    }
+                    if (isReturnToArrangement && rt >= 0) {
+                        sb.append(",\"track\":{\"index\":").append(rt)
+                                .append(",\"name\":").append(Json.quote(rtName)).append('}');
+                    }
+                    if (isSetPosition) {
+                        sb.append(",\"requestedPositionBeats\":").append(fmt(positionBeats));
+                    }
+                    if (isArrangerRecord) {
+                        sb.append(",\"requestedArrangerRecord\":").append(enabled);
+                    }
+                    if (isSetLoop) {
+                        sb.append(",\"requestedLoop\":{\"enabled\":")
+                                .append(hasEnabled ? String.valueOf(enabled) : "null")
+                                .append(",\"startBeats\":").append(hasLoopStart ? fmt(loopStartBeats) : "null")
+                                .append(",\"lengthBeats\":").append(hasLoopLength ? fmt(loopLengthBeats) : "null")
+                                .append('}');
+                    }
+                    sb.append(",\"transport\":").append(transportStateJson());
+                    sb.append('}');
+                    p.complete(sb.toString());
+                };
+                if (isLaunchClip && ls != null) {
+                    // Wait briefly for the Clip Launcher pane to become visible and for a
+                    // quantized launch to cross the boundary into actual clip playback.
+                    long launchDeadline = System.currentTimeMillis() + 6000L;
+                    later(p, 100L, () -> poll(p, launchDeadline,
+                            () -> {
+                                if (launchFocus != null && launchFocus.launcherVisibilityRequested
+                                        && !readClipLauncherVisible()) {
+                                    return false;
+                                }
+                                return ls.isPlaying().get();
+                            },
+                            40L,
+                            respond,
+                            respond));
+                } else {
+                    later(p, 180L, respond);
+                }
             } catch (Throwable t) {
                 p.fail(t);
             }
-        }, 8000L);
+        }, 15000L);
         respond(ex, r.status, r.body);
     }
 
@@ -5628,6 +7631,7 @@ public final class DrumsMCPExtension extends ControllerExtension {
         try {
             HostGate.inspect(host);
             AudioEventReflection.runOnDocumentThread(() -> {
+                repairStaleListenersBestEffort();
                 AudioEventReflection.Result res;
                 try {
                     res = work.get();
@@ -5727,7 +7731,7 @@ public final class DrumsMCPExtension extends ControllerExtension {
             }
             withDrumDevice(trackIdx, p, () -> {
                 try {
-                    DeviceBank db = padKey < kitPadDeviceBanks.length ? kitPadDeviceBanks[padKey] : null;
+                    DeviceBank db = padDeviceBankForKey(padKey);
                     if (db == null) {
                         p.complete(404, err("pad_not_supported", "pad " + padKey + " has no device bank"));
                         return;
@@ -5803,8 +7807,10 @@ public final class DrumsMCPExtension extends ControllerExtension {
             final String finalPath = moduleFile.getAbsolutePath();
             final java.util.concurrent.CompletableFuture<Object> done = new java.util.concurrent.CompletableFuture<>();
             try {
-                AudioEventReflection.runOnDocumentThread(
-                        () -> ModuleGridReflection.startAddModule(target, finalPath, x, y, done));
+                AudioEventReflection.runOnDocumentThread(() -> {
+                    repairStaleListenersBestEffort();
+                    ModuleGridReflection.startAddModule(target, finalPath, x, y, done);
+                });
             } catch (Throwable t) {
                 gridQuarantineKeys.add(guardKey);
                 p.complete(500, err("internal_error", t.getClass().getSimpleName() + ": " + t.getMessage()));
@@ -5911,12 +7917,18 @@ public final class DrumsMCPExtension extends ControllerExtension {
      * pending response when the future settles (bounded wait).
      */
     private void onDocument(Pending p, long timeoutMs, Supplier<AudioEventReflection.Result> work) {
+        onDocument(p, timeoutMs, work, true);
+    }
+
+    private void onDocument(Pending p, long timeoutMs, Supplier<AudioEventReflection.Result> work,
+                            boolean repairListeners) {
         CompletableFuture<AudioEventReflection.Result> done = new CompletableFuture<>();
         try {
             // Keep the active profile in sync with the running host before the
             // dispatcher is initialized on the document thread.
             HostGate.inspect(host);
             AudioEventReflection.runOnDocumentThread(() -> {
+                if (repairListeners) repairStaleListenersBestEffort();
                 try {
                     done.complete(work.get());
                 } catch (Throwable t) {
@@ -5961,7 +7973,17 @@ public final class DrumsMCPExtension extends ControllerExtension {
                 p.complete(404, err("no_clip", "no Arrangement clip is selected in the editor"));
                 return null;
             }
-            return new AudioEventReflection.Target(null, arrangerClip, true, null, -1);
+            Object arrangerTrackTarget = null;
+            try {
+                int trackIdx = arrangerClip.getTrack().position().get();
+                if (trackIdx >= 0 && trackIdx < TRACK_BANK_SIZE) {
+                    Track t = (Track) trackBank.getItemAt(trackIdx);
+                    arrangerTrackTarget = AudioEventReflection.trackTarget(t);
+                }
+            } catch (Throwable ignored) {
+                // best effort; targets that need the lane will fail closed later
+            }
+            return new AudioEventReflection.Target(null, arrangerClip, true, arrangerTrackTarget, -1);
         }
         int trackIdx = resolveTrackIndex(req);
         if (trackIdx < 0) {
@@ -6059,9 +8081,517 @@ public final class DrumsMCPExtension extends ControllerExtension {
         respond(ex, r.status, r.body);
     }
 
+    /**
+     * GET /v1/5.2/host/listeners reports stale ramona connection listeners on the
+     * document model; POST repairs them (default repair=true). Skips the automatic
+     * preflight so GET can observe the stale state before it is cleaned.
+     */
+    private void handleHostListeners(HttpExchange ex) throws Exception {
+        if (!requireMethod(ex, "GET", "POST")) return;
+        Map<String, Object> req = Params.requestMap(ex);
+        final boolean isPost = "POST".equalsIgnoreCase(ex.getRequestMethod());
+        final boolean repair = isPost && bool(req, "repair", true);
+        Resp r = callOnBitwig(p -> {
+            try {
+                onDocument(p, 8000L, () -> {
+                    StaleListenerGuard.Report report = StaleListenerGuard.inspect(host, repair);
+                    return new AudioEventReflection.Result(200, report.toJson());
+                }, false);
+            } catch (Throwable t) {
+                p.fail(t);
+            }
+        }, 12000L, false);
+        respond(ex, r.status, r.body);
+    }
+
+    /**
+     * Comping / take split: splits a comp region in the audio clip's take timeline
+     * ({@code VFo.Pt1().eib()} -> bSG). Accepts global {@code beat}/{@code beats} (like
+     * clip split) or clip-local {@code localBeat}/{@code localBeats}.
+     */
+    private void handleCompSplit(HttpExchange ex) throws Exception {
+        if (!requireMethod(ex, "GET", "POST")) return;
+        Map<String, Object> req = Params.requestMap(ex);
+        if (bool(req, "gate", false)) {
+            respond(ex, 200, AudioEventReflection.gateStatus(host));
+            return;
+        }
+        if (!"POST".equalsIgnoreCase(ex.getRequestMethod())) {
+            respond(ex, 405, err("method_not_allowed", "GET is only allowed with gate=1"));
+            return;
+        }
+        final boolean apply = bool(req, "apply", false);
+        Resp r = callOnBitwig(p -> {
+            try {
+                if (!has(req, "clipIndex") && !has(req, "slot") && !bool(req, "arranger", false)) {
+                    req.put("arranger", true);
+                }
+                AudioEventReflection.Target target = resolveAudioTarget(req, p);
+                if (target == null) return;
+                onDocument(p, 12000L,
+                        () -> AudioEventReflection.executeCompSplit(host, target, apply, req));
+            } catch (Throwable t) {
+                p.fail(t);
+            }
+        }, 8000L);
+        respond(ex, r.status, r.body);
+    }
+
+    /**
+     * Comping take assignment: selects a different take for a comp region in the
+     * audio clip's take timeline ({@code VFo.Pt1().eib()} -> bSG). The region is
+     * addressed by {@code regionIndex}, a clip-local/global beat inside it, or exact
+     * start/end bounds; the take by {@code take} (name), {@code takeIndex} (GSO), or
+     * {@code takeListIndex}. Mirrors the UI "Select Take" action.
+     */
+    private void handleCompTake(HttpExchange ex) throws Exception {
+        if (!requireMethod(ex, "GET", "POST")) return;
+        Map<String, Object> req = Params.requestMap(ex);
+        if (bool(req, "gate", false)) {
+            respond(ex, 200, AudioEventReflection.gateStatus(host));
+            return;
+        }
+        if (!"POST".equalsIgnoreCase(ex.getRequestMethod())) {
+            respond(ex, 405, err("method_not_allowed", "GET is only allowed with gate=1"));
+            return;
+        }
+        final boolean apply = bool(req, "apply", false);
+        Resp r = callOnBitwig(p -> {
+            try {
+                if (!has(req, "clipIndex") && !has(req, "slot") && !bool(req, "arranger", false)) {
+                    req.put("arranger", true);
+                }
+                AudioEventReflection.Target target = resolveAudioTarget(req, p);
+                if (target == null) return;
+                onDocument(p, 12000L,
+                        () -> AudioEventReflection.executeCompTake(host, target, apply, req));
+            } catch (Throwable t) {
+                p.fail(t);
+            }
+        }, 8000L);
+        respond(ex, r.status, r.body);
+    }
+
+    /**
+     * Comping region edit: changes a comp region's inspector properties in the audio
+     * clip's take timeline ({@code VFo.Pt1().eib()} -> bSG; {@code lT2}): Offset
+     * ({@code gEc(double)} / {@code MYv()}), Gain ({@code vyf(double)} / {@code WJt()},
+     * cube-root-linear domain 0..2 or {@code gainDb}), Position ({@code FMm(double)} / {@code nCr()})
+     * and Length ({@code Jfu(double)} / {@code JZG()}). The region is addressed by
+     * {@code regionIndex}, a clip-local/global beat inside it, or exact bounds.
+     */
+    /**
+     * Comping read-only map: returns takes (with source events/warp maps and content
+     * indexes) and current comp regions for an audio Arrangement clip. Used to measure
+     * takes and plan split points.
+     */
+    private void handleCompTakeRename(HttpExchange ex) throws Exception {
+        if (!requireMethod(ex, "POST")) return;
+        Map<String, Object> req = Params.requestMap(ex);
+        final boolean apply = bool(req, "apply", false);
+        Resp r = callOnBitwig(p -> {
+            try {
+                if (!has(req, "clipIndex") && !has(req, "slot") && !bool(req, "arranger", false)) {
+                    req.put("arranger", true);
+                }
+                AudioEventReflection.Target target = resolveAudioTarget(req, p);
+                if (target == null) return;
+                onDocument(p, 12000L,
+                        () -> AudioEventReflection.executeCompTakeRename(host, target, apply, req));
+            } catch (Throwable t) {
+                p.fail(t);
+            }
+        }, 8000L);
+        respond(ex, r.status, r.body);
+    }
+
+    private void handleCompTakeTempo(HttpExchange ex) throws Exception {
+        if (!requireMethod(ex, "POST")) return;
+        Map<String, Object> req = Params.requestMap(ex);
+        final boolean apply = bool(req, "apply", false);
+        Resp r = callOnBitwig(p -> {
+            try {
+                if (!has(req, "clipIndex") && !has(req, "slot") && !bool(req, "arranger", false)) {
+                    req.put("arranger", true);
+                }
+                AudioEventReflection.Target target = resolveAudioTarget(req, p);
+                if (target == null) return;
+                onDocument(p, 12000L,
+                        () -> AudioEventReflection.executeCompTakeTempo(host, target, apply, req));
+            } catch (Throwable t) {
+                p.fail(t);
+            }
+        }, 8000L);
+        respond(ex, r.status, r.body);
+    }
+
+    private void handleCompTakeSetter(HttpExchange ex) throws Exception {
+        if (!requireMethod(ex, "POST")) return;
+        Map<String, Object> req = Params.requestMap(ex);
+        final boolean apply = bool(req, "apply", false);
+        Resp r = callOnBitwig(p -> {
+            try {
+                if (!has(req, "clipIndex") && !has(req, "slot") && !bool(req, "arranger", false)) {
+                    req.put("arranger", true);
+                }
+                AudioEventReflection.Target target = resolveAudioTarget(req, p);
+                if (target == null) return;
+                onDocument(p, 12000L,
+                        () -> AudioEventReflection.executeCompTakeSetterProbe(host, target, apply, req));
+            } catch (Throwable t) {
+                p.fail(t);
+            }
+        }, 8000L);
+        respond(ex, r.status, r.body);
+    }
+
+    private void handleCompTakeGain(HttpExchange ex) throws Exception {
+        if (!requireMethod(ex, "POST")) return;
+        Map<String, Object> req = Params.requestMap(ex);
+        final boolean apply = bool(req, "apply", false);
+        Resp r = callOnBitwig(p -> {
+            try {
+                if (!has(req, "clipIndex") && !has(req, "slot") && !bool(req, "arranger", false)) {
+                    req.put("arranger", true);
+                }
+                AudioEventReflection.Target target = resolveAudioTarget(req, p);
+                if (target == null) return;
+                onDocument(p, 12000L,
+                        () -> AudioEventReflection.executeCompTakeGain(host, target, apply, req));
+            } catch (Throwable t) {
+                p.fail(t);
+            }
+        }, 8000L);
+        respond(ex, r.status, r.body);
+    }
+
+    private void handleCompRegions(HttpExchange ex) throws Exception {
+        if (!requireMethod(ex, "GET", "POST")) return;
+        Map<String, Object> req = Params.requestMap(ex);
+        if (bool(req, "gate", false)) {
+            respond(ex, 200, AudioEventReflection.gateStatus(host));
+            return;
+        }
+        final boolean includeEvents = !has(req, "includeEvents") || bool(req, "includeEvents", true);
+        Resp r = callOnBitwig(p -> {
+            try {
+                if (!has(req, "clipIndex") && !has(req, "slot") && !bool(req, "arranger", false)) {
+                    req.put("arranger", true);
+                }
+                AudioEventReflection.Target target = resolveAudioTarget(req, p);
+                if (target == null) return;
+                onDocument(p, 12000L,
+                        () -> AudioEventReflection.readCompRegionsInfo(host, target, includeEvents));
+            } catch (Throwable t) {
+                p.fail(t);
+            }
+        }, 8000L);
+        respond(ex, r.status, r.body);
+    }
+
+    private void handleCompRegion(HttpExchange ex) throws Exception {
+        if (!requireMethod(ex, "GET", "POST")) return;
+        Map<String, Object> req = Params.requestMap(ex);
+        if (bool(req, "gate", false)) {
+            respond(ex, 200, AudioEventReflection.gateStatus(host));
+            return;
+        }
+        if (!"POST".equalsIgnoreCase(ex.getRequestMethod())) {
+            respond(ex, 405, err("method_not_allowed", "GET is only allowed with gate=1"));
+            return;
+        }
+        final boolean apply = bool(req, "apply", false);
+        Resp r = callOnBitwig(p -> {
+            try {
+                if (!has(req, "clipIndex") && !has(req, "slot") && !bool(req, "arranger", false)) {
+                    req.put("arranger", true);
+                }
+                AudioEventReflection.Target target = resolveAudioTarget(req, p);
+                if (target == null) return;
+                onDocument(p, 12000L,
+                        () -> AudioEventReflection.executeCompRegion(host, target, apply, req));
+            } catch (Throwable t) {
+                p.fail(t);
+            }
+        }, 8000L);
+        respond(ex, r.status, r.body);
+    }
+
+    /**
+     * Comping region merge: coalesces two or more adjacent comp regions into one
+     * region (inverse of comp split). Regions are addressed by {@code regionIndices}
+     * or {@code startRegionIndex}/{@code endRegionIndex}; the merged region inherits
+     * the first region's take/offset/gain unless overridden.
+     */
+    private void handleCompMerge(HttpExchange ex) throws Exception {
+        if (!requireMethod(ex, "GET", "POST")) return;
+        Map<String, Object> req = Params.requestMap(ex);
+        if (bool(req, "gate", false)) {
+            respond(ex, 200, AudioEventReflection.gateStatus(host));
+            return;
+        }
+        if (!"POST".equalsIgnoreCase(ex.getRequestMethod())) {
+            respond(ex, 405, err("method_not_allowed", "GET is only allowed with gate=1"));
+            return;
+        }
+        final boolean apply = bool(req, "apply", false);
+        Resp r = callOnBitwig(p -> {
+            try {
+                if (!has(req, "clipIndex") && !has(req, "slot") && !bool(req, "arranger", false)) {
+                    req.put("arranger", true);
+                }
+                AudioEventReflection.Target target = resolveAudioTarget(req, p);
+                if (target == null) return;
+                onDocument(p, 12000L,
+                        () -> AudioEventReflection.executeCompMerge(host, target, apply, req));
+            } catch (Throwable t) {
+                p.fail(t);
+            }
+        }, 8000L);
+        respond(ex, r.status, r.body);
+    }
+
+    private void handleClipSplit(HttpExchange ex) throws Exception {
+        if (!requireMethod(ex, "GET", "POST")) return;
+        Map<String, Object> req = Params.requestMap(ex);
+        if (bool(req, "gate", false)) {
+            respond(ex, 200, AudioEventReflection.gateStatus(host));
+            return;
+        }
+        if (!"POST".equalsIgnoreCase(ex.getRequestMethod())) {
+            respond(ex, 405, err("method_not_allowed", "GET is only allowed with gate=1"));
+            return;
+        }
+        final boolean apply = bool(req, "apply", false);
+        Resp r = callOnBitwig(p -> {
+            try {
+                if (!has(req, "clipIndex") && !has(req, "slot") && !bool(req, "arranger", false)) {
+                    req.put("arranger", true);
+                }
+                AudioEventReflection.Target target = resolveAudioTarget(req, p);
+                if (target == null) return;
+                onDocument(p, 12000L,
+                        () -> AudioEventReflection.executeSplit(host, target, apply, req));
+            } catch (Throwable t) {
+                p.fail(t);
+            }
+        }, 8000L);
+        respond(ex, r.status, r.body);
+    }
+
+    private static String probeTargetKind(Map<String, Object> req) {
+        String raw = str(req, "target", str(req, "targetKind", "device"));
+        String kind = raw == null ? "device" : raw.trim().toLowerCase(Locale.ROOT);
+        if (kind.isEmpty()) kind = "device";
+        if ("clip".equals(kind) || "arranger-clip".equals(kind)) kind = "arrangerclip";
+        if ("cliplist".equals(kind) || "arranger-clips".equals(kind) || "clips".equals(kind)) {
+            kind = "arrangerclips";
+        }
+        return kind;
+    }
+
+    /**
+     * Resolve the object graph root for the diagnostic probe/watch endpoints.
+     * Targets: device (default), track, document, arrangerClip (aliases clip;
+     * trackIndex/trackName + clipIndex, or the selected Arrangement clip when
+     * clipIndex is omitted), and arrangerClips (the clip list of a track).
+     * Must run on the control-surface thread.
+     */
+    private ProbeTarget resolveProbeTarget(Map<String, Object> req) {
+        ProbeTarget out = new ProbeTarget();
+        String kind = probeTargetKind(req);
+        switch (kind) {
+            case "device": {
+                ResolvedTrack rt = resolveTrackOrSelected(req);
+                if (rt.index < 0) {
+                    out.status = rt.status;
+                    out.errorCode = rt.errorCode;
+                    out.errorMessage = rt.errorMessage;
+                    return out;
+                }
+                String deviceName = str(req, "deviceName", "").trim();
+                boolean hasIndex = has(req, "deviceIndex") || deviceName.isEmpty();
+                int deviceIndex = integer(req, "deviceIndex", 0);
+                ResolvedDevice rd = resolveDeviceInTrack(rt.index, hasIndex, deviceIndex, deviceName);
+                if (rd.status >= 400) {
+                    out.status = rd.status;
+                    out.errorCode = rd.errorCode;
+                    out.errorMessage = rd.errorMessage;
+                    return out;
+                }
+                Object target = AudioEventReflection.trackTarget(rd.device);
+                if (target == null) {
+                    out.status = 500;
+                    out.errorCode = "reflection_unavailable";
+                    out.errorMessage = "could not unwrap device target";
+                    return out;
+                }
+                out.kind = "device";
+                out.trackIndex = rt.index;
+                out.deviceIndex = rd.index;
+                out.deviceName = safeDevName(rd.device);
+                out.label = "track " + rt.index + " / device " + rd.index + " (" + out.deviceName + ")";
+                out.object = target;
+                return out;
+            }
+            case "track": {
+                ResolvedTrack rt = resolveTrackOrSelected(req);
+                if (rt.index < 0) {
+                    out.status = rt.status;
+                    out.errorCode = rt.errorCode;
+                    out.errorMessage = rt.errorMessage;
+                    return out;
+                }
+                Track t = (Track) trackBank.getItemAt(rt.index);
+                Object target = AudioEventReflection.trackTarget(t);
+                if (target == null) {
+                    out.status = 500;
+                    out.errorCode = "reflection_unavailable";
+                    out.errorMessage = "could not unwrap TrackProxy target";
+                    return out;
+                }
+                out.kind = "track";
+                out.trackIndex = rt.index;
+                out.label = "track " + rt.index + " (" + safeTrackName(t) + ")";
+                out.object = target;
+                return out;
+            }
+            case "document": {
+                Object doc = AudioEventReflection.documentTarget(host);
+                if (doc == null) {
+                    out.status = 500;
+                    out.errorCode = "reflection_unavailable";
+                    out.errorMessage = "could not resolve the internal document from the host";
+                    return out;
+                }
+                out.kind = "document";
+                out.label = "document";
+                out.object = doc;
+                return out;
+            }
+            case "arrangerclip": {
+                int clipIndex = integer(req, "clipIndex", -1);
+                if (clipIndex >= 0) {
+                    ResolvedTrack rt = resolveTrackOrSelected(req);
+                    if (rt.index < 0) {
+                        out.status = rt.status;
+                        out.errorCode = rt.errorCode;
+                        out.errorMessage = rt.errorMessage;
+                        return out;
+                    }
+                    Track t = (Track) trackBank.getItemAt(rt.index);
+                    Object trackTarget = AudioEventReflection.trackTarget(t);
+                    if (trackTarget == null) {
+                        out.status = 500;
+                        out.errorCode = "reflection_unavailable";
+                        out.errorMessage = "could not unwrap TrackProxy target";
+                        return out;
+                    }
+                    Object clip = AudioEventReflection.arrangerClipAt(trackTarget, clipIndex);
+                    if (clip == null) {
+                        out.status = 404;
+                        out.errorCode = "clip_not_found";
+                        out.errorMessage = "clipIndex " + clipIndex
+                                + " is out of range for the Arrangement clip list on track " + rt.index;
+                        return out;
+                    }
+                    out.kind = "arrangerClip";
+                    out.trackIndex = rt.index;
+                    out.clipIndex = clipIndex;
+                    out.label = "track " + rt.index + " (" + safeTrackName(t) + ") clip " + clipIndex;
+                    out.object = clip;
+                    return out;
+                }
+                if (arrangerClip == null || !arrangerClip.exists().get()) {
+                    out.status = 404;
+                    out.errorCode = "no_clip";
+                    out.errorMessage = "no Arrangement clip is selected in the editor "
+                            + "(pass trackIndex/trackName + clipIndex for an unselected clip)";
+                    return out;
+                }
+                Object clip = AudioEventReflection.selectedArrangerClipTarget(arrangerClip);
+                if (clip == null) {
+                    out.status = 404;
+                    out.errorCode = "no_clip";
+                    out.errorMessage = "could not unwrap the selected Arrangement clip";
+                    return out;
+                }
+                out.kind = "arrangerClip";
+                out.arrangerSelected = true;
+                try {
+                    out.trackIndex = arrangerClip.getTrack().position().get();
+                } catch (Throwable ignored) {
+                    // best effort metadata
+                }
+                out.label = "selected Arrangement clip";
+                out.object = clip;
+                return out;
+            }
+            case "arrangerclips": {
+                ResolvedTrack rt = resolveTrackOrSelected(req);
+                if (rt.index < 0) {
+                    out.status = rt.status;
+                    out.errorCode = rt.errorCode;
+                    out.errorMessage = rt.errorMessage;
+                    return out;
+                }
+                Track t = (Track) trackBank.getItemAt(rt.index);
+                Object trackTarget = AudioEventReflection.trackTarget(t);
+                if (trackTarget == null) {
+                    out.status = 500;
+                    out.errorCode = "reflection_unavailable";
+                    out.errorMessage = "could not unwrap TrackProxy target";
+                    return out;
+                }
+                List<Object> clips = AudioEventReflection.arrangerClipsList(trackTarget);
+                if (clips == null) {
+                    out.status = 500;
+                    out.errorCode = "reflection_unavailable";
+                    out.errorMessage = "could not resolve the Arrangement clip list";
+                    return out;
+                }
+                out.kind = "arrangerClips";
+                out.trackIndex = rt.index;
+                out.label = "track " + rt.index + " (" + safeTrackName(t) + ") clips";
+                out.object = clips;
+                return out;
+            }
+            default: {
+                out.status = 400;
+                out.errorCode = "bad_request";
+                out.errorMessage = "target must be device, track, document, arrangerClip, or arrangerClips";
+                return out;
+            }
+        }
+    }
+
+    private static String targetMetaJson(String kind, int trackIndex, int deviceIndex, String deviceName,
+                                         int clipIndex, boolean arrangerSelected, String label) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("\"targetKind\":").append(Json.quote(kind));
+        if (trackIndex >= 0) sb.append(",\"trackIndex\":").append(trackIndex);
+        if (deviceIndex >= 0) sb.append(",\"deviceIndex\":").append(deviceIndex);
+        if (deviceName != null && !deviceName.isEmpty()) {
+            sb.append(",\"deviceName\":").append(Json.quote(deviceName));
+        }
+        if (clipIndex >= 0) sb.append(",\"clipIndex\":").append(clipIndex);
+        sb.append(",\"arrangerSelected\":").append(arrangerSelected);
+        if (label != null && !label.isEmpty()) sb.append(",\"label\":").append(Json.quote(label));
+        return sb.toString();
+    }
+
+    private static String jsonStringArray(List<String> items) {
+        StringBuilder sb = new StringBuilder("[");
+        for (int i = 0; i < items.size(); i++) {
+            if (i > 0) sb.append(',');
+            sb.append(Json.quote(items.get(i)));
+        }
+        return sb.append(']').toString();
+    }
+
     private void handleDeviceWatch(HttpExchange ex) throws Exception {
         Map<String, Object> req = Params.requestMap(ex);
-        String action = str(req, "action", "snapshot").trim().toLowerCase();
+        String action = str(req, "action", "snapshot").trim().toLowerCase(Locale.ROOT);
         String id = str(req, "id", "").trim();
         if ("list".equals(action)) {
             StringBuilder sb = new StringBuilder("{\"ok\":true,\"snapshots\":[");
@@ -6071,9 +8601,10 @@ public final class DrumsMCPExtension extends ControllerExtension {
                 first = false;
                 WatchSnapshot w = e.getValue();
                 sb.append("{\"id\":").append(Json.quote(e.getKey()))
-                        .append(",\"trackIndex\":").append(w.trackIndex)
-                        .append(",\"deviceIndex\":").append(w.deviceIndex)
-                        .append(",\"deviceName\":").append(Json.quote(w.deviceName))
+                        .append(',').append(targetMetaJson(w.targetKind, w.trackIndex, w.deviceIndex,
+                                w.deviceName, w.clipIndex, w.arrangerSelected, w.label))
+                        .append(",\"paths\":").append(jsonStringArray(w.paths))
+                        .append(",\"fields\":").append(jsonStringArray(w.fields))
                         .append(",\"count\":").append(w.values.size()).append('}');
             }
             respond(ex, 200, sb.append("]}").toString());
@@ -6095,61 +8626,70 @@ public final class DrumsMCPExtension extends ControllerExtension {
         }
         final String pathsRaw = str(req, "paths", "");
         final List<String> paths = new ArrayList<>();
+        final List<String> fields = new ArrayList<>();
         if (stored != null) {
             paths.addAll(stored.paths);
-        } else if (pathsRaw == null || pathsRaw.isEmpty()) {
-            paths.add("Kgg");
+            fields.addAll(stored.fields);
         } else {
-            for (String p : pathsRaw.split(",", -1)) paths.add(p.trim());
+            if (pathsRaw == null || pathsRaw.isEmpty()) {
+                // Legacy default path for device targets; non-device targets default to the root object.
+                paths.add("device".equals(probeTargetKind(req)) ? "Kgg" : "");
+            } else {
+                for (String p : pathsRaw.split(",", -1)) paths.add(p.trim());
+            }
+            String fieldsRaw = str(req, "fields", "");
+            if (fieldsRaw != null && !fieldsRaw.isEmpty()) {
+                for (String f : fieldsRaw.split(",", -1)) {
+                    String t = f.trim();
+                    if (t.startsWith("#")) t = t.substring(1);
+                    if (t.endsWith("()")) t = t.substring(0, t.length() - 2);
+                    if (!t.isEmpty()) fields.add(t);
+                }
+            }
         }
+        final Set<String> fieldFilter = fields.isEmpty() ? null : new LinkedHashSet<>(fields);
         Resp r = callOnBitwig(p -> {
             try {
-                int trackIdx;
-                int deviceIndex;
-                String deviceName;
+                ProbeTarget target;
                 if (stored != null) {
-                    trackIdx = stored.trackIndex;
-                    deviceIndex = stored.deviceIndex;
-                    deviceName = stored.deviceName;
-                } else {
-                    ResolvedTrack rt = resolveTrackOrSelected(req);
-                    if (rt.index < 0) {
-                        p.complete(rt.status, err(rt.errorCode, rt.errorMessage));
-                        return;
+                    Map<String, Object> synth = new HashMap<>();
+                    synth.put("target", stored.targetKind);
+                    if (stored.trackIndex >= 0) synth.put("trackIndex", stored.trackIndex);
+                    if (stored.deviceIndex >= 0) synth.put("deviceIndex", stored.deviceIndex);
+                    if (stored.deviceName != null && !stored.deviceName.isEmpty()) {
+                        synth.put("deviceName", stored.deviceName);
                     }
-                    trackIdx = rt.index;
-                    deviceName = str(req, "deviceName", "").trim();
-                    deviceIndex = integer(req, "deviceIndex", 0);
+                    if (stored.clipIndex >= 0) synth.put("clipIndex", stored.clipIndex);
+                    if (stored.arrangerSelected) synth.put("arranger", true);
+                    target = resolveProbeTarget(synth);
+                } else {
+                    target = resolveProbeTarget(req);
                 }
-                boolean hasIndex = deviceIndex >= 0 && (deviceName == null || deviceName.isEmpty() || stored != null);
-                ResolvedDevice rd = resolveDeviceInTrack(trackIdx, hasIndex, deviceIndex, deviceName);
-                if (rd.status >= 400) {
-                    p.complete(rd.status, err(rd.errorCode, rd.errorMessage));
+                if (target.status >= 400) {
+                    p.complete(target.status, err(target.errorCode == null ? "bad_request" : target.errorCode,
+                            target.errorMessage == null ? "" : target.errorMessage));
                     return;
                 }
-                final int snapTrack = trackIdx;
-                final int snapDevice = rd.index;
-                final String snapName = safeDevName(rd.device);
-                Object target = AudioEventReflection.trackTarget(rd.device);
-                if (target == null) {
-                    p.complete(500, err("reflection_unavailable", "could not unwrap device target"));
-                    return;
-                }
+                final Object obj = target.object;
                 if ("snapshot".equals(action)) {
                     onDocument(p, 12000L, () -> {
-                        Map<String, String> values = DeviceWatchReflection.capture(target, paths);
+                        Map<String, String> values = DeviceWatchReflection.capture(obj, paths, fieldFilter);
                         String sid = UUID.randomUUID().toString();
-                        watchSnapshots.put(sid, new WatchSnapshot(snapTrack, snapDevice, snapName, paths, values));
+                        WatchSnapshot snap = new WatchSnapshot(target.kind, target.trackIndex, target.deviceIndex,
+                                target.deviceName, target.clipIndex, target.arrangerSelected, target.label,
+                                fields, paths, values);
+                        watchSnapshots.put(sid, snap);
                         StringBuilder sb = new StringBuilder("{\"ok\":true,\"id\":").append(Json.quote(sid))
-                                .append(",\"trackIndex\":").append(snapTrack)
-                                .append(",\"deviceIndex\":").append(snapDevice)
-                                .append(",\"deviceName\":").append(Json.quote(snapName))
+                                .append(',').append(targetMetaJson(snap.targetKind, snap.trackIndex, snap.deviceIndex,
+                                        snap.deviceName, snap.clipIndex, snap.arrangerSelected, snap.label))
+                                .append(",\"paths\":").append(jsonStringArray(paths))
+                                .append(",\"fields\":").append(jsonStringArray(fields))
                                 .append(",\"count\":").append(values.size())
                                 .append(",\"values\":{");
-                        boolean first = true;
+                        boolean firstV = true;
                         for (Map.Entry<String, String> e : values.entrySet()) {
-                            if (!first) sb.append(',');
-                            first = false;
+                            if (!firstV) sb.append(',');
+                            firstV = false;
                             sb.append(Json.quote(e.getKey())).append(':').append(Json.quote(e.getValue()));
                         }
                         sb.append("}}");
@@ -6157,7 +8697,7 @@ public final class DrumsMCPExtension extends ControllerExtension {
                     });
                 } else {
                     onDocument(p, 12000L, () -> {
-                        Map<String, String> now = DeviceWatchReflection.capture(target, paths);
+                        Map<String, String> now = DeviceWatchReflection.capture(obj, paths, fieldFilter);
                         return new AudioEventReflection.Result(200,
                                 DeviceWatchReflection.diffJson(stored.values, now));
                     });
@@ -6174,25 +8714,13 @@ public final class DrumsMCPExtension extends ControllerExtension {
         final String path = str(req, "path", "").trim();
         Resp r = callOnBitwig(p -> {
             try {
-                ResolvedTrack rt = resolveTrackOrSelected(req);
-                if (rt.index < 0) {
-                    p.complete(rt.status, err(rt.errorCode, rt.errorMessage));
+                ProbeTarget target = resolveProbeTarget(req);
+                if (target.status >= 400) {
+                    p.complete(target.status, err(target.errorCode == null ? "bad_request" : target.errorCode,
+                            target.errorMessage == null ? "" : target.errorMessage));
                     return;
                 }
-                String deviceName = str(req, "deviceName", "").trim();
-                boolean hasIndex = has(req, "deviceIndex") || deviceName.isEmpty();
-                int deviceIndex = integer(req, "deviceIndex", 0);
-                ResolvedDevice rd = resolveDeviceInTrack(rt.index, hasIndex, deviceIndex, deviceName);
-                if (rd.status >= 400) {
-                    p.complete(rd.status, err(rd.errorCode, rd.errorMessage));
-                    return;
-                }
-                Object target = AudioEventReflection.trackTarget(rd.device);
-                if (target == null) {
-                    p.complete(500, err("reflection_unavailable", "could not unwrap device target"));
-                    return;
-                }
-                onDocument(p, 12000L, () -> DeviceProbeReflection.probe(target, path));
+                onDocument(p, 12000L, () -> DeviceProbeReflection.probe(target.object, path));
             } catch (Throwable t) {
                 p.fail(t);
             }
@@ -6938,6 +9466,7 @@ public final class DrumsMCPExtension extends ControllerExtension {
                 try {
                     HostGate.inspect(host);
                     AudioEventReflection.runOnDocumentThread(() -> {
+                        repairStaleListenersBestEffort();
                         try {
                             Object document = LayerReflection.documentOf(target);
                             UndoTransaction tx = null;
@@ -7502,6 +10031,7 @@ public final class DrumsMCPExtension extends ControllerExtension {
                 try {
                     HostGate.inspect(host);
                     AudioEventReflection.runOnDocumentThread(() -> {
+                        repairStaleListenersBestEffort();
                         try {
                             Object document = null;
                             try {
@@ -7569,11 +10099,6 @@ public final class DrumsMCPExtension extends ControllerExtension {
         if (!requireMethod(ex, "GET")) return;
         Map<String, Object> req = Params.requestMap(ex);
         final String query = str(req, "query", "").trim().toLowerCase();
-        final String invokeId = str(req, "invoke", "").trim();
-        if (!invokeId.isEmpty()) {
-            respond(ex, 405, err("method_not_allowed", "use POST to invoke an action"));
-            return;
-        }
         if (appActions == null) {
             respond(ex, 409, err("precondition_failed", "application actions are unavailable"));
             return;
@@ -7615,6 +10140,446 @@ public final class DrumsMCPExtension extends ControllerExtension {
         }
         sb.append("]}");
         respond(ex, 200, sb.toString());
+    }
+
+    private Action findAppAction(String id, String name) {
+        if (appActions == null) return null;
+        String wanted = id == null ? "" : id.trim();
+        if (!wanted.isEmpty()) {
+            for (Action a : appActions) {
+                if (a == null) continue;
+                try {
+                    if (wanted.equals(a.getId())) return a;
+                } catch (Throwable ignored) {
+                    // continue
+                }
+            }
+            for (Action a : appActions) {
+                if (a == null) continue;
+                try {
+                    if (wanted.equalsIgnoreCase(String.valueOf(a.getId()))) return a;
+                } catch (Throwable ignored) {
+                    // continue
+                }
+            }
+        }
+        String wantedName = name == null ? "" : name.trim();
+        if (!wantedName.isEmpty()) {
+            Action found = null;
+            for (Action a : appActions) {
+                if (a == null) continue;
+                try {
+                    if (wantedName.equalsIgnoreCase(String.valueOf(a.getName()))
+                            || wantedName.equalsIgnoreCase(String.valueOf(a.getId()))) {
+                        if (found != null) return null;
+                        found = a;
+                    }
+                } catch (Throwable ignored) {
+                    // continue
+                }
+            }
+            return found;
+        }
+        return null;
+    }
+
+    private void handleAppAction(HttpExchange ex) throws Exception {
+        if (!requireMethod(ex, "POST")) return;
+        Map<String, Object> req = Params.requestMap(ex);
+        final String id = str(req, "id", str(req, "actionId", "")).trim();
+        final String name = str(req, "name", "").trim();
+        if (id.isEmpty() && name.isEmpty()) {
+            respond(ex, 400, err("bad_request", "id (or name) is required"));
+            return;
+        }
+        if (appActions == null) {
+            respond(ex, 409, err("precondition_failed", "application actions are unavailable"));
+            return;
+        }
+        Resp r = callOnBitwig(p -> {
+            try {
+                Action action = findAppAction(id, name);
+                if (action == null) {
+                    p.complete(404, err("action_not_found", "no unique action for id/name '"
+                            + (id.isEmpty() ? name : id) + "'"));
+                    return;
+                }
+                final String resolvedId = String.valueOf(action.getId());
+                final String resolvedName = String.valueOf(action.getName());
+                String categoryValue = "";
+                try {
+                    ActionCategory c = action.getCategory();
+                    if (c != null && c.getName() != null) categoryValue = c.getName();
+                } catch (Throwable ignored) {
+                    // best effort
+                }
+                final String category = categoryValue;
+                action.invoke();
+                later(p, 140L, () -> {
+                    try {
+                        p.complete("{\"ok\":true,\"invoked\":true"
+                                + ",\"id\":" + Json.quote(resolvedId)
+                                + ",\"name\":" + Json.quote(resolvedName)
+                                + ",\"category\":" + Json.quote(category) + "}");
+                    } catch (Throwable t) {
+                        p.fail(t);
+                    }
+                });
+            } catch (Throwable t) {
+                p.fail(t);
+            }
+        }, 8000L);
+        respond(ex, r.status, r.body);
+    }
+
+    private static final class MarkerRow {
+        final int index;
+        final String name;
+        final double positionBeats;
+        final String positionFormatted;
+        final String color;
+
+        MarkerRow(int index, String name, double positionBeats, String positionFormatted, String color) {
+            this.index = index;
+            this.name = name;
+            this.positionBeats = positionBeats;
+            this.positionFormatted = positionFormatted;
+            this.color = color;
+        }
+    }
+
+    private MarkerRow markerRow(int index, CueMarker marker) {
+        String name = "";
+        double pos = Double.NaN;
+        String formatted = "";
+        String color = "";
+        try {
+            String n = marker.name().get();
+            name = n == null ? "" : n;
+        } catch (Throwable ignored) {
+            // best effort
+        }
+        try {
+            pos = marker.position().get();
+        } catch (Throwable ignored) {
+            // best effort
+        }
+        try {
+            String f = marker.position().getFormatted();
+            formatted = f == null ? "" : f;
+        } catch (Throwable ignored) {
+            // best effort
+        }
+        try {
+            float r = marker.getColor().red();
+            float g = marker.getColor().green();
+            float b = marker.getColor().blue();
+            int ri = Math.max(0, Math.min(255, Math.round(r * 255f)));
+            int gi = Math.max(0, Math.min(255, Math.round(g * 255f)));
+            int bi = Math.max(0, Math.min(255, Math.round(b * 255f)));
+            color = String.format(Locale.ROOT, "#%02x%02x%02x", ri, gi, bi);
+        } catch (Throwable ignored) {
+            // best effort
+        }
+        return new MarkerRow(index, name, pos, formatted, color);
+    }
+
+    private List<MarkerRow> currentMarkerRows() {
+        List<MarkerRow> rows = new ArrayList<>();
+        for (int i = 0; i < CUE_MARKER_BANK_SIZE; i++) {
+            CueMarker marker = (CueMarker) cueMarkerBank.getItemAt(i);
+            try {
+                if (!marker.exists().get()) continue;
+            } catch (Throwable ignored) {
+                continue;
+            }
+            rows.add(markerRow(i, marker));
+        }
+        rows.sort((a, b) -> {
+            if (Double.isFinite(a.positionBeats) && Double.isFinite(b.positionBeats)) {
+                int cmp = Double.compare(a.positionBeats, b.positionBeats);
+                if (cmp != 0) return cmp;
+            }
+            return Integer.compare(a.index, b.index);
+        });
+        return rows;
+    }
+
+    private String markersJson() {
+        boolean visible = false;
+        try {
+            visible = arranger.areCueMarkersVisible().get();
+        } catch (Throwable ignored) {
+            // best effort
+        }
+        List<MarkerRow> rows = currentMarkerRows();
+        StringBuilder sb = new StringBuilder();
+        sb.append("{\"ok\":true,\"visible\":").append(visible)
+                .append(",\"count\":").append(rows.size())
+                .append(",\"markers\":[");
+        for (int i = 0; i < rows.size(); i++) {
+            MarkerRow row = rows.get(i);
+            if (i > 0) sb.append(',');
+            sb.append("{\"index\":").append(row.index)
+                    .append(",\"name\":").append(Json.quote(row.name))
+                    .append(",\"positionBeats\":").append(fmt(row.positionBeats))
+                    .append(",\"positionFormatted\":").append(Json.quote(row.positionFormatted))
+                    .append(",\"color\":").append(Json.quote(row.color)).append('}');
+        }
+        sb.append("]}");
+        return sb.toString();
+    }
+
+    private int findNewMarker(boolean[] before) {
+        for (int i = 0; i < CUE_MARKER_BANK_SIZE; i++) {
+            CueMarker marker = (CueMarker) cueMarkerBank.getItemAt(i);
+            try {
+                if (!before[i] && marker.exists().get()) return i;
+            } catch (Throwable ignored) {
+                // continue
+            }
+        }
+        return -1;
+    }
+
+    private int findMarkerAt(double positionBeats, double tolerance) {
+        for (int i = 0; i < CUE_MARKER_BANK_SIZE; i++) {
+            CueMarker marker = (CueMarker) cueMarkerBank.getItemAt(i);
+            try {
+                if (!marker.exists().get()) continue;
+                if (Math.abs(marker.position().get() - positionBeats) <= tolerance) return i;
+            } catch (Throwable ignored) {
+                // continue
+            }
+        }
+        return -1;
+    }
+
+    private void handleMarkers(HttpExchange ex) throws Exception {
+        String method = ex.getRequestMethod();
+        boolean isGet = "GET".equalsIgnoreCase(method);
+        if (!isGet && !"POST".equalsIgnoreCase(method)) {
+            respond(ex, 405, err("method_not_allowed", "method " + method + " not allowed"));
+            return;
+        }
+        if (isGet) {
+            Resp r = callOnBitwig(p -> {
+                try {
+                    p.complete(markersJson());
+                } catch (Throwable t) {
+                    p.fail(t);
+                }
+            }, 5000L);
+            respond(ex, r.status, r.body);
+            return;
+        }
+        Map<String, Object> req = Params.requestMap(ex);
+        final boolean hasPos = has(req, "positionBeats") || has(req, "position");
+        final double pos = has(req, "positionBeats")
+                ? dbl(req, "positionBeats", Double.NaN)
+                : dbl(req, "position", Double.NaN);
+        if (hasPos && (!Double.isFinite(pos) || pos < 0.0)) {
+            respond(ex, 400, err("bad_request", "positionBeats must be a finite number >= 0"));
+            return;
+        }
+        final boolean hasVisible = has(req, "visible");
+        final boolean visible = hasVisible && bool(req, "visible", false);
+        final String name = str(req, "name", "").trim();
+        if (!hasPos && !hasVisible) {
+            respond(ex, 400, err("bad_request", "positionBeats (or position) or visible is required"));
+            return;
+        }
+        Resp r = callOnBitwig(p -> {
+            try {
+                if (hasVisible) arranger.areCueMarkersVisible().set(visible);
+                if (!hasPos) {
+                    later(p, 120L, () -> {
+                        try {
+                            p.complete(markersJson());
+                        } catch (Throwable t) {
+                            p.fail(t);
+                        }
+                    });
+                    return;
+                }
+                final boolean[] before = new boolean[CUE_MARKER_BANK_SIZE];
+                for (int i = 0; i < CUE_MARKER_BANK_SIZE; i++) {
+                    CueMarker marker = (CueMarker) cueMarkerBank.getItemAt(i);
+                    try {
+                        before[i] = marker.exists().get();
+                    } catch (Throwable ignored) {
+                        before[i] = false;
+                    }
+                }
+                transport.setPosition(pos);
+                later(p, 120L, () -> {
+                    try {
+                        transport.addCueMarkerAtPlaybackPosition();
+                        long deadline = System.currentTimeMillis() + 1800L;
+                        poll(p, deadline,
+                                () -> findNewMarker(before) >= 0,
+                                40L,
+                                () -> {
+                                    try {
+                                        int newIndex = findNewMarker(before);
+                                        CueMarker marker = (CueMarker) cueMarkerBank.getItemAt(newIndex);
+                                        if (!name.isEmpty()) marker.name().set(name);
+                                        later(p, 220L, () -> {
+                                            try {
+                                                MarkerRow row = markerRow(newIndex, marker);
+                                                String markers = markersJson();
+                                                String created = "{\"index\":" + row.index
+                                                        + ",\"name\":" + Json.quote(row.name)
+                                                        + ",\"positionBeats\":" + fmt(row.positionBeats)
+                                                        + ",\"positionFormatted\":" + Json.quote(row.positionFormatted)
+                                                        + ",\"color\":" + Json.quote(row.color) + "}";
+                                                p.complete(markers.substring(0, markers.length() - 1)
+                                                        + ",\"created\":" + created
+                                                        + ",\"nameApplied\":" + (name.isEmpty() || name.equals(row.name))
+                                                        + "}");
+                                            } catch (Throwable t) {
+                                                p.fail(t);
+                                            }
+                                        });
+                                    } catch (Throwable t) {
+                                        p.fail(t);
+                                    }
+                                },
+                                () -> {
+                                    int existing = findMarkerAt(pos, 0.05);
+                                    if (existing >= 0) {
+                                        p.complete(409, err("marker_already_exists",
+                                                "a cue marker already exists at beat " + fmt(pos)));
+                                    } else {
+                                        p.complete(504, err("timeout",
+                                                "cue marker creation was not reflected in the marker bank"));
+                                    }
+                                });
+                    } catch (Throwable t) {
+                        p.fail(t);
+                    }
+                });
+            } catch (Throwable t) {
+                p.fail(t);
+            }
+        }, 10000L);
+        respond(ex, r.status, r.body);
+    }
+
+    private void handleMarker(HttpExchange ex) throws Exception {
+        if (!requireMethod(ex, "POST")) return;
+        Map<String, Object> req = Params.requestMap(ex);
+        final int requestedIndex = integer(req, "index", integer(req, "markerIndex", -1));
+        final String requestedName = str(req, "markerName", str(req, "name", "")).trim();
+        final boolean hasNewName = has(req, "name") || has(req, "newName");
+        final String newName = str(req, "newName", str(req, "name", ""));
+        final boolean hasPos = has(req, "positionBeats") || has(req, "position");
+        final double pos = has(req, "positionBeats")
+                ? dbl(req, "positionBeats", Double.NaN)
+                : dbl(req, "position", Double.NaN);
+        if (hasPos && (!Double.isFinite(pos) || pos < 0.0)) {
+            respond(ex, 400, err("bad_request", "positionBeats must be a finite number >= 0"));
+            return;
+        }
+        final boolean delete = bool(req, "delete", false);
+        if (requestedIndex < 0 && requestedName.isEmpty()) {
+            respond(ex, 400, err("bad_request", "index (or markerName) is required"));
+            return;
+        }
+        if (!delete && !hasNewName && !hasPos) {
+            respond(ex, 400, err("bad_request", "provide name, positionBeats, or delete=true"));
+            return;
+        }
+        Resp r = callOnBitwig(p -> {
+            try {
+                int markerIndex = requestedIndex;
+                if (markerIndex < 0) {
+                    int found = -1;
+                    for (int i = 0; i < CUE_MARKER_BANK_SIZE; i++) {
+                        CueMarker m = (CueMarker) cueMarkerBank.getItemAt(i);
+                        try {
+                            if (m.exists().get()
+                                    && requestedName.equalsIgnoreCase(String.valueOf(m.name().get()))) {
+                                if (found >= 0) {
+                                    p.complete(409, err("ambiguous_marker",
+                                            "multiple cue markers named '" + requestedName + "'"));
+                                    return;
+                                }
+                                found = i;
+                            }
+                        } catch (Throwable ignored) {
+                            // continue
+                        }
+                    }
+                    markerIndex = found;
+                }
+                if (markerIndex < 0 || markerIndex >= CUE_MARKER_BANK_SIZE) {
+                    p.complete(404, err("marker_not_found", "cue marker not found"));
+                    return;
+                }
+                final int resolvedMarkerIndex = markerIndex;
+                CueMarker marker = (CueMarker) cueMarkerBank.getItemAt(resolvedMarkerIndex);
+                if (!marker.exists().get()) {
+                    p.complete(404, err("marker_not_found", "no cue marker at index " + resolvedMarkerIndex));
+                    return;
+                }
+                MarkerRow before = markerRow(resolvedMarkerIndex, marker);
+                if (delete) {
+                    marker.deleteObject();
+                    long deadline = System.currentTimeMillis() + 1500L;
+                    poll(p, deadline,
+                            () -> {
+                                try {
+                                    return !marker.exists().get();
+                                } catch (Throwable t) {
+                                    return true;
+                                }
+                            },
+                            40L,
+                            () -> {
+                                try {
+                                    String markers = markersJson();
+                                    String deleted = "{\"index\":" + before.index
+                                            + ",\"name\":" + Json.quote(before.name)
+                                            + ",\"positionBeats\":" + fmt(before.positionBeats) + "}";
+                                    p.complete(markers.substring(0, markers.length() - 1)
+                                            + ",\"deleted\":" + deleted
+                                            + ",\"verified\":true}");
+                                } catch (Throwable t) {
+                                    p.fail(t);
+                                }
+                            },
+                            () -> p.complete(504, err("timeout", "timed out waiting for marker removal")));
+                    return;
+                }
+                if (hasNewName) marker.name().set(newName);
+                if (hasPos) marker.position().set(pos);
+                later(p, 220L, () -> {
+                    try {
+                        MarkerRow after = markerRow(resolvedMarkerIndex, marker);
+                        boolean verified = (!hasNewName || newName.equals(after.name))
+                                && (!hasPos || (Double.isFinite(after.positionBeats)
+                                && Math.abs(after.positionBeats - pos) <= 0.01));
+                        String markers = markersJson();
+                        String updated = "{\"index\":" + after.index
+                                + ",\"name\":" + Json.quote(after.name)
+                                + ",\"positionBeats\":" + fmt(after.positionBeats)
+                                + ",\"positionFormatted\":" + Json.quote(after.positionFormatted)
+                                + ",\"color\":" + Json.quote(after.color) + "}";
+                        p.complete(markers.substring(0, markers.length() - 1)
+                                + ",\"updated\":" + updated
+                                + ",\"verified\":" + verified
+                                + ",\"warnings\":" + (verified ? "[]" : "[\"marker_state_not_settled\"]")
+                                + "}");
+                    } catch (Throwable t) {
+                        p.fail(t);
+                    }
+                });
+            } catch (Throwable t) {
+                p.fail(t);
+            }
+        }, 8000L);
+        respond(ex, r.status, r.body);
     }
 
     private void stopHttpServer() {

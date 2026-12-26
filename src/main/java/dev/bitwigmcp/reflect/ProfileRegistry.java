@@ -1,6 +1,6 @@
-package dev.drumsmcp.reflect;
+package dev.bitwigmcp.reflect;
 
-import dev.drumsmcp.MiniJson;
+import dev.bitwigmcp.MiniJson;
 
 import java.io.BufferedReader;
 import java.io.InputStream;
@@ -136,7 +136,7 @@ public final class ProfileRegistry {
                     if (seenIds.add(profile.id())) out.add(profile);
                 }
             } catch (Throwable t) {
-                System.err.println("DrumsMCP reflection: failed to load profile " + loc + ": " + t);
+                System.err.println("BitwigMCP reflection: failed to load profile " + loc + ": " + t);
             }
         }
         return List.copyOf(out);
@@ -154,7 +154,7 @@ public final class ProfileRegistry {
                 out.add(s);
             }
         } catch (Exception e) {
-            System.err.println("DrumsMCP reflection: failed to read profile index: " + e);
+            System.err.println("BitwigMCP reflection: failed to read profile index: " + e);
         }
         return out;
     }

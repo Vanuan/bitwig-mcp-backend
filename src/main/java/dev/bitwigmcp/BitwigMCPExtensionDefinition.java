@@ -1,4 +1,4 @@
-package dev.drumsmcp;
+package dev.bitwigmcp;
 
 import com.bitwig.extension.api.PlatformType;
 import com.bitwig.extension.controller.AutoDetectionMidiPortNamesList;
@@ -8,7 +8,7 @@ import com.bitwig.extension.controller.api.ControllerHost;
 
 import java.util.UUID;
 
-public final class DrumsMCPExtensionDefinition extends ControllerExtensionDefinition {
+public final class BitwigMCPExtensionDefinition extends ControllerExtensionDefinition {
     private static final UUID EXTENSION_ID = UUID.fromString("d4f7a8c2-6b1e-4c9a-9f3a-2e5b7c1d8a40");
 
     @Override
@@ -65,6 +65,6 @@ public final class DrumsMCPExtensionDefinition extends ControllerExtensionDefini
 
     @Override
     public ControllerExtension createInstance(ControllerHost host) {
-        return new DrumsMCPExtension(this, host);
+        return new BitwigMCPExtension(this, host);
     }
 }

@@ -1,6 +1,6 @@
-package dev.drumsmcp;
+package dev.bitwigmcp;
 
-import dev.drumsmcp.reflect.Symbols;
+import dev.bitwigmcp.reflect.Symbols;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
