@@ -61,7 +61,7 @@ import java.util.function.Supplier;
  */
 public final class DrumsMCPExtension extends ControllerExtension {
     private static final int PORT = resolvePort();
-    private static final String BRIDGE_VERSION = "1.23.0";
+    private static final String BRIDGE_VERSION = "1.24.0";
 
     private static int resolvePort() {
         String value = System.getProperty("drumsmcp.port");
@@ -218,6 +218,9 @@ public final class DrumsMCPExtension extends ControllerExtension {
             track.solo().markInterested();
             track.arm().markInterested();
             track.volume().value().markInterested();
+            track.volume().displayedValue().markInterested();
+            track.pan().value().markInterested();
+            track.pan().displayedValue().markInterested();
             ClipLauncherSlotBank slots = track.clipLauncherSlotBank();
             for (int s = 0; s < slots.getSizeOfBank(); s++) {
                 ClipLauncherSlot slot = (ClipLauncherSlot) slots.getItemAt(s);
@@ -829,6 +832,31 @@ public final class DrumsMCPExtension extends ControllerExtension {
 
     private String trackStateJson(int idx) {
         Track t = (Track) trackBank.getItemAt(idx);
+        int parentGroup = -1;
+        String parentGroupName = "";
+        try {
+            ClassLoader loader = host.getClass().getClassLoader();
+            if (trackGroupReflectionAvailable(loader)) {
+                Object target = AudioEventReflection.trackTarget(t);
+                if (target != null) {
+                    Object parent = TrackGroupReflection.parentOf(target, loader);
+                    if (parent != null) {
+                        for (int i = 0; i < TRACK_BANK_SIZE; i++) {
+                            if (i == idx) continue;
+                            Track p = (Track) trackBank.getItemAt(i);
+                            if (!p.exists().get()) continue;
+                            if (AudioEventReflection.trackTarget(p) == parent) {
+                                parentGroup = i;
+                                parentGroupName = safeTrackName(p);
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+            // group membership is best effort
+        }
         return "{\"index\":" + idx
                 + ",\"name\":" + Json.quote(safeTrackName(t))
                 + ",\"type\":" + Json.quote(safeTrackType(t))
@@ -836,7 +864,13 @@ public final class DrumsMCPExtension extends ControllerExtension {
                 + ",\"mute\":" + t.mute().get()
                 + ",\"solo\":" + t.solo().get()
                 + ",\"armed\":" + t.arm().get()
-                + ",\"volume\":" + fmt(t.volume().value().get()) + "}";
+                + ",\"volume\":" + fmt(t.volume().value().get())
+                + ",\"volumeDisplayed\":" + Json.quote(t.volume().displayedValue().get())
+                + ",\"pan\":" + fmt((t.pan().value().get() - 0.5) * 2.0)
+                + ",\"panDisplayed\":" + Json.quote(t.pan().displayedValue().get())
+                + ",\"parentGroupIndex\":" + (parentGroup >= 0 ? String.valueOf(parentGroup) : "null")
+                + ",\"parentGroupName\":" + (parentGroup >= 0 ? Json.quote(parentGroupName) : "null")
+                + "}";
     }
 
     private String trackSnapshotJson(int idx, String name, String type, boolean hasDrums) {
@@ -1230,6 +1264,9 @@ public final class DrumsMCPExtension extends ControllerExtension {
                         .append(",\"solo\":").append(track.solo().get())
                         .append(",\"armed\":").append(track.arm().get())
                         .append(",\"volume\":").append(fmt(track.volume().value().get()))
+                        .append(",\"volumeDisplayed\":").append(Json.quote(track.volume().displayedValue().get()))
+                        .append(",\"pan\":").append(fmt((track.pan().value().get() - 0.5) * 2.0))
+                        .append(",\"panDisplayed\":").append(Json.quote(track.pan().displayedValue().get()))
                         .append(",\"parentGroupIndex\":").append(parentGroup >= 0 ? String.valueOf(parentGroup) : "null")
                         .append(",\"parentGroupName\":").append(parentGroup >= 0 ? Json.quote(parentGroupName) : "null")
                         .append('}');
@@ -1541,24 +1578,28 @@ public final class DrumsMCPExtension extends ControllerExtension {
 
     private void completeTrackState(Pending p, int trackIdx, boolean hasMute, boolean muteVal,
                                     boolean hasSolo, boolean soloVal, boolean hasArmed, boolean armedVal,
-                                    boolean hasVolume, double volumeVal) {
+                                    boolean hasVolume, double volumeVal,
+                                    boolean hasPan, double panVal, double panNorm) {
         try {
             Track t = (Track) trackBank.getItemAt(trackIdx);
             boolean muteNow = t.mute().get();
             boolean soloNow = t.solo().get();
             boolean armedNow = t.arm().get();
             boolean volumeNow = hasVolume && Math.abs(t.volume().value().get() - volumeVal) <= 0.002;
+            boolean panNow = hasPan && Math.abs(t.pan().value().get() - panNorm) <= 0.002;
             boolean verified = (!hasMute || muteNow == muteVal)
                     && (!hasSolo || soloNow == soloVal)
                     && (!hasArmed || armedNow == armedVal)
-                    && (!hasVolume || volumeNow);
+                    && (!hasVolume || volumeNow)
+                    && (!hasPan || panNow);
             p.complete("{\"ok\":true"
                     + ",\"trackIndex\":" + trackIdx
                     + ",\"trackName\":" + Json.quote(safeTrackName(t))
                     + ",\"requested\":{\"mute\":" + (hasMute ? String.valueOf(muteVal) : "null")
                     + ",\"solo\":" + (hasSolo ? String.valueOf(soloVal) : "null")
                     + ",\"armed\":" + (hasArmed ? String.valueOf(armedVal) : "null")
-                    + ",\"volume\":" + (hasVolume ? fmt(volumeVal) : "null") + "}"
+                    + ",\"volume\":" + (hasVolume ? fmt(volumeVal) : "null")
+                    + ",\"pan\":" + (hasPan ? fmt(panVal) : "null") + "}"
                     + ",\"track\":" + trackStateJson(trackIdx)
                     + ",\"verified\":" + verified
                     + ",\"warnings\":" + (verified ? "[]" : "[\"track_state_not_settled\"]")
@@ -1569,6 +1610,28 @@ public final class DrumsMCPExtension extends ControllerExtension {
     }
 
     private void handleTrackState(HttpExchange ex) throws Exception {
+        if ("GET".equalsIgnoreCase(ex.getRequestMethod())) {
+            Map<String, Object> req = Params.requestMap(ex);
+            Resp r = callOnBitwig(p -> {
+                try {
+                    final int trackIdx = resolveTrackIndex(req);
+                    if (trackIdx < 0) {
+                        p.complete(404, err("track_not_found", "trackName or trackIndex not found"));
+                        return;
+                    }
+                    Track target = (Track) trackBank.getItemAt(trackIdx);
+                    p.complete("{\"ok\":true"
+                            + ",\"trackIndex\":" + trackIdx
+                            + ",\"trackName\":" + Json.quote(safeTrackName(target))
+                            + ",\"track\":" + trackStateJson(trackIdx)
+                            + "}");
+                } catch (Throwable t) {
+                    p.fail(t);
+                }
+            }, 5000L);
+            respond(ex, r.status, r.body);
+            return;
+        }
         if (!requireMethod(ex, "POST")) return;
         Map<String, Object> req = Params.requestMap(ex);
         final boolean hasMute = has(req, "mute");
@@ -1583,8 +1646,15 @@ public final class DrumsMCPExtension extends ControllerExtension {
             respond(ex, 400, err("bad_request", "volume must be a normalized number 0..1"));
             return;
         }
-        if (!hasMute && !hasSolo && !hasArmed && !hasVolume) {
-            respond(ex, 400, err("bad_request", "provide at least one of mute, solo, armed, or volume"));
+        final boolean hasPan = has(req, "pan");
+        final double panVal = hasPan ? dbl(req, "pan", Double.NaN) : 0.0;
+        if (hasPan && (!Double.isFinite(panVal) || panVal < -1.0 || panVal > 1.0)) {
+            respond(ex, 400, err("bad_request", "pan must be a number -1..1 (0 = center, +1 = right, -1 = left)"));
+            return;
+        }
+        final double panNorm = (panVal + 1.0) / 2.0;
+        if (!hasMute && !hasSolo && !hasArmed && !hasVolume && !hasPan) {
+            respond(ex, 400, err("bad_request", "provide at least one of mute, solo, armed, volume, or pan"));
             return;
         }
         Resp r = callOnBitwig(p -> {
@@ -1607,15 +1677,17 @@ public final class DrumsMCPExtension extends ControllerExtension {
                 if (hasSolo) target.solo().set(soloVal);
                 if (hasArmed) target.arm().set(armedVal);
                 if (hasVolume) target.volume().value().setImmediately(volumeVal);
+                if (hasPan) target.pan().value().setImmediately(panNorm);
                 long deadline = System.currentTimeMillis() + 1500L;
                 poll(p, deadline,
                         () -> (!hasMute || target.mute().get() == muteVal)
                                 && (!hasSolo || target.solo().get() == soloVal)
                                 && (!hasArmed || target.arm().get() == armedVal)
-                                && (!hasVolume || Math.abs(target.volume().value().get() - volumeVal) <= 0.002),
+                                && (!hasVolume || Math.abs(target.volume().value().get() - volumeVal) <= 0.002)
+                                && (!hasPan || Math.abs(target.pan().value().get() - panNorm) <= 0.002),
                         40L,
-                        () -> completeTrackState(p, trackIdx, hasMute, muteVal, hasSolo, soloVal, hasArmed, armedVal, hasVolume, volumeVal),
-                        () -> completeTrackState(p, trackIdx, hasMute, muteVal, hasSolo, soloVal, hasArmed, armedVal, hasVolume, volumeVal));
+                        () -> completeTrackState(p, trackIdx, hasMute, muteVal, hasSolo, soloVal, hasArmed, armedVal, hasVolume, volumeVal, hasPan, panVal, panNorm),
+                        () -> completeTrackState(p, trackIdx, hasMute, muteVal, hasSolo, soloVal, hasArmed, armedVal, hasVolume, volumeVal, hasPan, panVal, panNorm));
             } catch (Throwable t) {
                 p.fail(t);
             }
