@@ -1134,6 +1134,21 @@ public final class BitwigMCPExtension extends ControllerExtension {
         }
     }
 
+    private static boolean acceptsNoteClipType(String trackType) {
+        String type = trackType == null ? "" : trackType.trim().toLowerCase(Locale.ROOT);
+        return "instrument".equals(type) || "hybrid".equals(type);
+    }
+
+    private static String noteClipTrackTypeMessage(String trackName, String trackType) {
+        String displayType = trackType == null ? "" : trackType.trim();
+        if (displayType.isEmpty()) displayType = "unknown";
+        char first = Character.toLowerCase(displayType.charAt(0));
+        String article = "aeiou".indexOf(first) >= 0 ? "an" : "a";
+        return "Track \"" + (trackName == null ? "" : trackName) + "\" is " + article + " "
+                + displayType + " track and cannot hold MIDI note clips; "
+                + "use an Instrument or Hybrid track or create one first.";
+    }
+
     private List<String> trackSignatures() {
         List<String> out = new ArrayList<>();
         for (int i = 0; i < trackBank.getSizeOfBank(); i++) {
@@ -1472,6 +1487,11 @@ public final class BitwigMCPExtension extends ControllerExtension {
                 p.complete(404, err("track_not_found", "track does not exist at index " + trackIndex));
                 return;
             }
+            if (create && !acceptsNoteClipType(safeTrackType(target))) {
+                p.complete(400, err("incompatible_track_type",
+                        noteClipTrackTypeMessage(safeTrackName(target), safeTrackType(target))));
+                return;
+            }
             ClipLauncherSlotBank slots = target.clipLauncherSlotBank();
             if (slotIndex < 0 || slotIndex >= slots.getSizeOfBank()) {
                 p.complete(400, err("invalid_slot", "slot must be 0.." + (slots.getSizeOfBank() - 1)));
@@ -1637,6 +1657,17 @@ public final class BitwigMCPExtension extends ControllerExtension {
         try {
             int sel = kitRemoteControls.selectedPageIndex().get();
             String[] names = kitRemoteControls.pageNames().get();
+            if (names != null && sel >= 0 && sel < names.length) return names[sel];
+        } catch (Throwable ignored) {
+            // best effort
+        }
+        return "";
+    }
+
+    private String currentDevRemotePageName() {
+        try {
+            int sel = devRemoteControls.selectedPageIndex().get();
+            String[] names = devRemoteControls.pageNames().get();
             if (names != null && sel >= 0 && sel < names.length) return names[sel];
         } catch (Throwable ignored) {
             // best effort
@@ -2934,6 +2965,24 @@ public final class BitwigMCPExtension extends ControllerExtension {
             respond(ex, 400, err("bad_request", "position must be start or end"));
             return;
         }
+        final String resolvedFilePathVal;
+        if (!filePathVal.isEmpty()) {
+            File file = new File(filePathVal);
+            if (!file.isFile()) {
+                String lower = file.getName().toLowerCase(Locale.ROOT);
+                String code = lower.endsWith(".bwpreset") ? "preset_not_found" : "device_not_found";
+                respond(ex, 404, err(code, "filePath does not exist: " + filePathVal));
+                return;
+            }
+            String lower = file.getName().toLowerCase(Locale.ROOT);
+            if (!lower.endsWith(".bwpreset") && !lower.endsWith(".bwdevice")) {
+                respond(ex, 400, err("bad_request", "filePath must point to a .bwdevice or .bwpreset file"));
+                return;
+            }
+            resolvedFilePathVal = file.getAbsolutePath();
+        } else {
+            resolvedFilePathVal = "";
+        }
         final UUID deviceUuid;
         if (!deviceUuidVal.isEmpty()) {
             try {
@@ -2972,46 +3021,177 @@ public final class BitwigMCPExtension extends ControllerExtension {
                 if (deviceUuid != null) {
                     ip.insertBitwigDevice(deviceUuid);
                 } else {
-                    ip.insertFile(filePathVal);
+                    ip.insertFile(resolvedFilePathVal);
                 }
-                later(p, 480L, () -> {
-                    try {
-                        List<DeviceInfo> infos = readTrackDevices(trackIdx);
-                        boolean verified = infos.size() > before;
-                        StringBuilder sb = new StringBuilder();
-                        sb.append("{\"ok\":true");
-                        sb.append(",\"trackIndex\":").append(trackIdx);
-                        sb.append(",\"trackName\":").append(Json.quote(trackName));
-                        sb.append(",\"position\":").append(Json.quote(position));
-                        sb.append(",\"inserted\":").append(deviceUuid != null
-                                ? Json.quote(deviceUuid.toString()) : Json.quote(filePathVal));
-                        sb.append(",\"devicesBefore\":").append(before);
-                        sb.append(",\"devicesAfter\":").append(infos.size());
-                        sb.append(",\"verified\":").append(verified);
-                        sb.append(",\"warnings\":[");
-                        if (!verified) sb.append(Json.quote("device insert not reflected in device readback"));
-                        sb.append("],\"devices\":[");
-                        for (int i = 0; i < infos.size(); i++) {
-                            DeviceInfo d = infos.get(i);
-                            if (i > 0) sb.append(',');
-                            sb.append("{\"index\":").append(d.index);
-                            sb.append(",\"name\":").append(Json.quote(d.name));
-                            sb.append(",\"type\":").append(Json.quote(d.type));
-                            sb.append(",\"category\":").append(Json.quote(d.category));
-                            sb.append(",\"enabled\":").append(d.enabled);
-                            sb.append(",\"hasDrumPads\":").append(d.hasDrumPads);
-                            sb.append('}');
-                        }
-                        sb.append("]}");
-                        p.complete(sb.toString());
-                    } catch (Throwable t) {
-                        p.fail(t);
-                    }
+                final int expectedIdx = position.equals("start") ? 0 : before;
+                final String insertedRef = deviceUuid != null ? deviceUuid.toString() : resolvedFilePathVal;
+                final String insertedKind = deviceUuid != null
+                        ? "device"
+                        : (resolvedFilePathVal.toLowerCase(Locale.ROOT).endsWith(".bwpreset") ? "preset" : "device");
+                long deadline = System.currentTimeMillis() + PRESET_LOAD_SETTLE_MS;
+                later(p, 120L, () -> {
+                    poll(p, deadline,
+                            () -> {
+                                if (expectedIdx < 0 || expectedIdx >= trackDeviceBanks[trackIdx].getSizeOfBank()) {
+                                    return false;
+                                }
+                                Device dev = (Device) trackDeviceBanks[trackIdx].getItemAt(expectedIdx);
+                                try {
+                                    return dev.exists().get() && !safeDevName(dev).isEmpty();
+                                } catch (Throwable ignored) {
+                                    return false;
+                                }
+                            },
+                            50L,
+                            () -> {
+                                try {
+                                    List<DeviceInfo> infos = readTrackDevices(trackIdx);
+                                    int resultIdx = expectedIdx;
+                                    if (resultIdx < 0 || resultIdx >= infos.size()) {
+                                        if (!infos.isEmpty()) {
+                                            resultIdx = position.equals("start") ? 0 : Math.min(before, infos.size() - 1);
+                                        } else {
+                                            resultIdx = -1;
+                                        }
+                                    }
+                                    if (resultIdx < 0) {
+                                        p.complete(500, err("device_insert_failed",
+                                                "device insertion did not produce a device on track '" + trackName + "'"));
+                                        return;
+                                    }
+                                    final int insertedIdx = resultIdx;
+                                    devTrack.selectChannel(target);
+                                    long trackDeadline = System.currentTimeMillis() + FOCUS_PHASE_MS;
+                                    poll(p, trackDeadline,
+                                            () -> trackName.equals(devTrack.name().get()),
+                                            30L,
+                                            () -> {
+                                                Device insertedDev;
+                                                try {
+                                                    insertedDev = (Device) trackDeviceBanks[trackIdx].getItemAt(insertedIdx);
+                                                    devDevice.selectDevice(insertedDev);
+                                                } catch (Throwable t) {
+                                                    p.fail(t);
+                                                    return;
+                                                }
+                                                final String expectedDevName = safeDevName(insertedDev);
+                                                long devDeadline = System.currentTimeMillis() + FOCUS_PHASE_MS;
+                                                poll(p, devDeadline,
+                                                        () -> devDevice.exists().get()
+                                                                && expectedDevName.equals(safeDevName(devDevice)),
+                                                        30L,
+                                                        () -> later(p, 180L, () -> {
+                                                            try {
+                                                                List<DeviceInfo> infos2 = readTrackDevices(trackIdx);
+                                                                DeviceInfo d = insertedIdx < infos2.size()
+                                                                        ? infos2.get(insertedIdx) : null;
+                                                                List<ParamInfo> params = readRemoteParameters();
+                                                                String pageName = currentDevRemotePageName();
+                                                                int pageIndex = -1;
+                                                                int pageCount = 0;
+                                                                try {
+                                                                    pageIndex = devRemoteControls.selectedPageIndex().get();
+                                                                } catch (Throwable ignored) {
+                                                                    // best effort
+                                                                }
+                                                                try {
+                                                                    pageCount = devRemoteControls.pageCount().get();
+                                                                } catch (Throwable ignored) {
+                                                                    // best effort
+                                                                }
+                                                                String presetName = "";
+                                                                try {
+                                                                    presetName = insertedDev.presetName().get();
+                                                                } catch (Throwable ignored) {
+                                                                    // best effort
+                                                                }
+                                                                boolean verified = infos2.size() > before && d != null;
+                                                                boolean devEnabled = d != null && d.enabled;
+                                                                boolean devBypassed = d != null && d.bypassed;
+                                                                boolean devDrums = d != null && d.hasDrumPads;
+                                                                int devPosition = insertedIdx;
+                                                                try {
+                                                                    devPosition = insertedDev.position().get();
+                                                                } catch (Throwable ignored) {
+                                                                    // best effort
+                                                                }
+                                                                StringBuilder sb = new StringBuilder();
+                                                                sb.append("{\"ok\":true");
+                                                                sb.append(",\"trackIndex\":").append(trackIdx);
+                                                                sb.append(",\"trackName\":").append(Json.quote(trackName));
+                                                                sb.append(",\"track\":").append(trackSummaryJson(trackIdx));
+                                                                sb.append(",\"position\":").append(Json.quote(position));
+                                                                sb.append(",\"inserted\":").append(Json.quote(insertedRef));
+                                                                sb.append(",\"insertedKind\":").append(Json.quote(insertedKind));
+                                                                sb.append(",\"deviceIndex\":").append(insertedIdx);
+                                                                sb.append(",\"devicesBefore\":").append(before);
+                                                                sb.append(",\"devicesAfter\":").append(infos2.size());
+                                                                sb.append(",\"verified\":").append(verified);
+                                                                sb.append(",\"warnings\":[");
+                                                                if (!verified) {
+                                                                    sb.append(Json.quote("device insert not reflected in device readback"));
+                                                                }
+                                                                sb.append("],\"device\":{");
+                                                                sb.append("\"index\":").append(insertedIdx);
+                                                                sb.append(",\"name\":").append(Json.quote(d != null ? d.name : expectedDevName));
+                                                                sb.append(",\"preset\":").append(Json.quote(presetName));
+                                                                sb.append(",\"type\":").append(Json.quote(d != null ? d.type : deviceTypeString(insertedDev)));
+                                                                sb.append(",\"category\":").append(Json.quote(d != null
+                                                                        ? d.category
+                                                                        : deviceCategory(insertedDev, deviceTypeString(insertedDev))));
+                                                                sb.append(",\"enabled\":").append(devEnabled);
+                                                                sb.append(",\"bypassed\":").append(devBypassed);
+                                                                sb.append(",\"hasDrumPads\":").append(devDrums);
+                                                                sb.append(",\"position\":").append(devPosition);
+                                                                sb.append('}');
+                                                                sb.append(",\"remoteControls\":{\"pageName\":").append(Json.quote(pageName));
+                                                                sb.append(",\"pageIndex\":").append(pageIndex);
+                                                                sb.append(",\"pageCount\":").append(pageCount);
+                                                                sb.append(",\"parameters\":[");
+                                                                for (int i = 0; i < params.size(); i++) {
+                                                                    ParamInfo pi = params.get(i);
+                                                                    if (i > 0) sb.append(',');
+                                                                    sb.append("{\"index\":").append(pi.index);
+                                                                    sb.append(",\"name\":").append(Json.quote(pi.name));
+                                                                    sb.append(",\"value\":").append(fmt(pi.value));
+                                                                    sb.append(",\"displayed\":").append(Json.quote(pi.displayed));
+                                                                    sb.append('}');
+                                                                }
+                                                                sb.append("]}");
+                                                                sb.append(",\"undoLabel\":\"Insert Device\"");
+                                                                sb.append(",\"devices\":[");
+                                                                for (int i = 0; i < infos2.size(); i++) {
+                                                                    DeviceInfo info = infos2.get(i);
+                                                                    if (i > 0) sb.append(',');
+                                                                    sb.append("{\"index\":").append(info.index);
+                                                                    sb.append(",\"name\":").append(Json.quote(info.name));
+                                                                    sb.append(",\"type\":").append(Json.quote(info.type));
+                                                                    sb.append(",\"category\":").append(Json.quote(info.category));
+                                                                    sb.append(",\"enabled\":").append(info.enabled);
+                                                                    sb.append(",\"bypassed\":").append(info.bypassed);
+                                                                    sb.append(",\"hasDrumPads\":").append(info.hasDrumPads);
+                                                                    sb.append('}');
+                                                                }
+                                                                sb.append("]}");
+                                                                p.complete(sb.toString());
+                                                            } catch (Throwable t) {
+                                                                p.fail(t);
+                                                            }
+                                                        }),
+                                                        () -> p.complete(504, err("timeout",
+                                                                "timed out focusing inserted device '" + expectedDevName + "'")));
+                                            },
+                                            () -> p.complete(504, err("timeout", "timed out selecting track for inserted device")));
+                                } catch (Throwable t) {
+                                    p.fail(t);
+                                }
+                            },
+                            () -> p.complete(504, err("timeout", "timed out waiting for inserted device to settle")));
                 });
             } catch (Throwable t) {
                 p.fail(t);
             }
-        }, 20000L);
+        }, 25000L);
         respond(ex, r.status, r.body);
     }
 
@@ -7076,6 +7256,7 @@ public final class BitwigMCPExtension extends ControllerExtension {
             respond(ex, 400, err("unsupported_file_type", "supported extensions: .bwmcp, .mid, .wav, .mp3"));
             return;
         }
+        final boolean noteClipImport = lower.endsWith(".bwmcp") || lower.endsWith(".mid");
         final String absPath = file.getAbsolutePath();
         final boolean overwrite = bool(req, "overwrite", false);
         final boolean focusLauncher = bool(req, "focusLauncher", true);
@@ -7088,13 +7269,18 @@ public final class BitwigMCPExtension extends ControllerExtension {
                     return;
                 }
                 Track target = (Track) trackBank.getItemAt(trackIdx);
+                String trackName = safeTrackName(target);
+                if (noteClipImport && !acceptsNoteClipType(safeTrackType(target))) {
+                    p.complete(400, err("incompatible_track_type",
+                            noteClipTrackTypeMessage(trackName, safeTrackType(target))));
+                    return;
+                }
                 ClipLauncherSlotBank slots = target.clipLauncherSlotBank();
                 if (slotIndex >= slots.getSizeOfBank()) {
                     p.complete(400, err("invalid_slot", "slot must be 0.." + (slots.getSizeOfBank() - 1)));
                     return;
                 }
                 ClipLauncherSlot slot = (ClipLauncherSlot) slots.getItemAt(slotIndex);
-                String trackName = target.name().get();
                 boolean existed = slot.hasContent().get();
                 if (existed && !overwrite) {
                     p.complete(409, err("slot_occupied", "slot already has a clip; set overwrite=true to replace"));
