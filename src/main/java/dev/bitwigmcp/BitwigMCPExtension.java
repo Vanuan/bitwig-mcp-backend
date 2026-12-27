@@ -532,6 +532,7 @@ public final class BitwigMCPExtension extends ControllerExtension {
             server.createContext("/v1/track/move", ex -> dispatch(ex, this::handleTrackMove));
             server.createContext("/v1/track/drum-machine", ex -> dispatch(ex, this::handleTrackDrumMachine));
             server.createContext("/v1/track/device", ex -> dispatch(ex, this::handleTrackDevice));
+            server.createContext("/v1/devices/insert", ex -> dispatch(ex, this::handleTrackDevice));
             server.createContext("/v1/track/drum-pad/sample", ex -> dispatch(ex, this::handleDrumPadSample));
             server.createContext("/v1/track/drum-pad/scroll", ex -> dispatch(ex, this::handlePadScroll));
             server.createContext("/v1/track/drum-pad/triggers", ex -> dispatch(ex, this::handlePadTriggers));
@@ -2960,10 +2961,35 @@ public final class BitwigMCPExtension extends ControllerExtension {
             respond(ex, 400, err("bad_request", "pass either deviceUuid or filePath, not both"));
             return;
         }
-        final String position = str(req, "position", "end").trim().toLowerCase();
-        if (!position.equals("start") && !position.equals("end")) {
-            respond(ex, 400, err("bad_request", "position must be start or end"));
-            return;
+        final Object positionRaw = req.get("position");
+        final String positionMode;
+        final int positionIndex;
+        if (positionRaw instanceof Number) {
+            long rawIdx = ((Number) positionRaw).longValue();
+            if (rawIdx < 0 || rawIdx > Integer.MAX_VALUE) {
+                respond(ex, 400, err("bad_request", "position index must be a non-negative integer"));
+                return;
+            }
+            positionMode = "index";
+            positionIndex = (int) rawIdx;
+        } else {
+            String posStr = positionRaw == null
+                    ? "end" : String.valueOf(positionRaw).trim().toLowerCase(Locale.ROOT);
+            if (posStr.isEmpty()) posStr = "end";
+            if (posStr.equals("start") || posStr.equals("end")) {
+                positionMode = posStr;
+                positionIndex = -1;
+            } else {
+                try {
+                    int parsed = Integer.parseInt(posStr);
+                    if (parsed < 0) throw new NumberFormatException("negative");
+                    positionMode = "index";
+                    positionIndex = parsed;
+                } catch (NumberFormatException e) {
+                    respond(ex, 400, err("bad_request", "position must be start, end, or a non-negative integer"));
+                    return;
+                }
+            }
         }
         final String resolvedFilePathVal;
         if (!filePathVal.isEmpty()) {
@@ -3011,9 +3037,41 @@ public final class BitwigMCPExtension extends ControllerExtension {
                     }
                 }
                 final int before = readTrackDevices(trackIdx).size();
-                final InsertionPoint ip = position.equals("start")
-                        ? target.startOfDeviceChainInsertionPoint()
-                        : target.endOfDeviceChainInsertionPoint();
+                final int targetIdx;
+                final InsertionPoint ip;
+                if ("start".equals(positionMode)) {
+                    targetIdx = 0;
+                    ip = target.startOfDeviceChainInsertionPoint();
+                } else if ("index".equals(positionMode)) {
+                    if (positionIndex > before) {
+                        p.complete(400, err("bad_request",
+                                "position index " + positionIndex + " is out of range (0.." + before + ")"));
+                        return;
+                    }
+                    targetIdx = positionIndex;
+                    if (targetIdx <= 0) {
+                        ip = target.startOfDeviceChainInsertionPoint();
+                    } else if (targetIdx >= before) {
+                        ip = target.endOfDeviceChainInsertionPoint();
+                    } else {
+                        Device anchor = null;
+                        try {
+                            DeviceBank bank = trackDeviceBanks[trackIdx];
+                            if (bank != null) {
+                                Device candidate = (Device) bank.getItemAt(targetIdx);
+                                if (candidate != null && candidate.exists().get()) anchor = candidate;
+                            }
+                        } catch (Throwable ignored) {
+                            // fall through to end insertion
+                        }
+                        ip = anchor != null
+                                ? anchor.beforeDeviceInsertionPoint()
+                                : target.endOfDeviceChainInsertionPoint();
+                    }
+                } else {
+                    targetIdx = before;
+                    ip = target.endOfDeviceChainInsertionPoint();
+                }
                 if (ip == null) {
                     p.complete(409, err("precondition_failed", "track has no device-chain insertion point"));
                     return;
@@ -3023,7 +3081,7 @@ public final class BitwigMCPExtension extends ControllerExtension {
                 } else {
                     ip.insertFile(resolvedFilePathVal);
                 }
-                final int expectedIdx = position.equals("start") ? 0 : before;
+                final int expectedIdx = targetIdx;
                 final String insertedRef = deviceUuid != null ? deviceUuid.toString() : resolvedFilePathVal;
                 final String insertedKind = deviceUuid != null
                         ? "device"
@@ -3049,7 +3107,8 @@ public final class BitwigMCPExtension extends ControllerExtension {
                                     int resultIdx = expectedIdx;
                                     if (resultIdx < 0 || resultIdx >= infos.size()) {
                                         if (!infos.isEmpty()) {
-                                            resultIdx = position.equals("start") ? 0 : Math.min(before, infos.size() - 1);
+                                            resultIdx = "start".equals(positionMode)
+                                                    ? 0 : Math.min(targetIdx, infos.size() - 1);
                                         } else {
                                             resultIdx = -1;
                                         }
@@ -3080,7 +3139,16 @@ public final class BitwigMCPExtension extends ControllerExtension {
                                                         () -> devDevice.exists().get()
                                                                 && expectedDevName.equals(safeDevName(devDevice)),
                                                         30L,
-                                                        () -> later(p, 180L, () -> {
+                                                        () -> {
+                                                            try {
+                                                                int pc = devRemoteControls.pageCount().get();
+                                                                if (pc > 0 && devRemoteControls.selectedPageIndex().get() != 0) {
+                                                                    devRemoteControls.selectedPageIndex().set(0);
+                                                                }
+                                                            } catch (Throwable ignored) {
+                                                                // best effort: leave the current page if selectable page 0 is unavailable
+                                                            }
+                                                            later(p, 180L, () -> {
                                                             try {
                                                                 List<DeviceInfo> infos2 = readTrackDevices(trackIdx);
                                                                 DeviceInfo d = insertedIdx < infos2.size()
@@ -3120,7 +3188,11 @@ public final class BitwigMCPExtension extends ControllerExtension {
                                                                 sb.append(",\"trackIndex\":").append(trackIdx);
                                                                 sb.append(",\"trackName\":").append(Json.quote(trackName));
                                                                 sb.append(",\"track\":").append(trackSummaryJson(trackIdx));
-                                                                sb.append(",\"position\":").append(Json.quote(position));
+                                                                if ("index".equals(positionMode)) {
+                                                                    sb.append(",\"position\":").append(positionIndex);
+                                                                } else {
+                                                                    sb.append(",\"position\":").append(Json.quote(positionMode));
+                                                                }
                                                                 sb.append(",\"inserted\":").append(Json.quote(insertedRef));
                                                                 sb.append(",\"insertedKind\":").append(Json.quote(insertedKind));
                                                                 sb.append(",\"deviceIndex\":").append(insertedIdx);
@@ -3177,7 +3249,8 @@ public final class BitwigMCPExtension extends ControllerExtension {
                                                             } catch (Throwable t) {
                                                                 p.fail(t);
                                                             }
-                                                        }),
+                                                            });
+                                                        },
                                                         () -> p.complete(504, err("timeout",
                                                                 "timed out focusing inserted device '" + expectedDevName + "'")));
                                             },
